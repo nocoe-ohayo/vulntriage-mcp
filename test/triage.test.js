@@ -34,8 +34,10 @@ test("batch ranks descending and summarizes", () => {
   const b = triageBatch({ reports: [{ title: "a", impact: "low" }, { title: "b", impact: "critical", exported: true, requiresUserInteraction: false }] });
   assert.equal(b.count, 2); assert.equal(b.queue[0].title, "b");
 });
-test("empty input does not throw", () => {
-  assert.ok(scoreVuln().score >= 0); assert.equal(triageBatch().count, 0);
+test("empty input: core scoring tolerates, batch needs reports", () => {
+  assert.ok(scoreVuln().score >= 0);
+  assert.throws(() => triageBatch(), /reports must be an array/);
+  assert.equal(triageBatch({ reports: [] }).count, 0);
 });
 
 // ---------------------------------------------------------- CVSS 3.1 export

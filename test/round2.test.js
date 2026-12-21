@@ -47,11 +47,12 @@ test("round2: null/non-object entries filtered, indexes preserved", () => {
 });
 
 test("round2: handler catches and returns friendly error", async () => {
-  assert.match((await scoreVulnAction({ impact: "constructor" })).error, /invalid impact/);
+  assert.match((await scoreVulnAction({ title: "x", impact: "constructor" })).error, /invalid impact/);
   assert.match((await triageBatchAction({ reports: JSON.stringify(
     Array.from({ length: 101 }, () => ({ title: "a" }))) })).error, /max is 100/);
-  const d = await findDuplicatesAction({ report: "null", candidates: "[null,null]" });
-  assert.equal(d.checked, 0); assert.equal(d.dropped, 2);
+  // report 传 "null" 这种 JSON 现在报错，不再装空报告查一遍
+  assert.match((await findDuplicatesAction({ report: "null", candidates: "[null,null]" })).error,
+    /report must be a JSON object/);
 });
 
 test("round2: impact none capped, cannot farm High", () => {
@@ -135,13 +136,13 @@ test("round2: local MCP schemas, unknown method, prototype tool", () => {
     { jsonrpc: "2.0", id: 3, method: "bogus/method" },
     { jsonrpc: "2.0", method: "notifications/initialized" },
     { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "constructor", arguments: {} } },
-    { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "score_vuln", arguments: { impact: "constructor" } } },
+    { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "score_vuln", arguments: { title: "x", impact: "constructor" } } },
   ].map(x => JSON.stringify(x)).join("\n") + "\n";
   const res = spawnSync(process.execPath, ["src/mcp-local.js"], { input, encoding: "utf8", timeout: 10000 });
   assert.equal(res.status, 0, res.stderr);
   const replies = res.stdout.trim().split("\n").map(l => JSON.parse(l));
   assert.equal(replies.length, 5); // notification gets no reply
-  assert.equal(replies[0].result.serverInfo.version, "2.2.0");
+  assert.equal(replies[0].result.serverInfo.version, "2.5.0");
   const tools = replies[1].result.tools;
   assert.ok(tools.every(t => Object.keys(t.inputSchema.properties || {}).length > 0));
   assert.deepEqual(tools.find(t => t.name === "score_vuln").inputSchema.properties.impact.enum,

@@ -8,6 +8,7 @@ const EXPLOITABILITY = { theoretical: 0.3, poc: 0.6, functional: 0.85, weaponize
 // 上限都是被真实输入打过才加的：batch 没上限时 2000 条两两比对
 // 跑 22 秒，Forge 256MB 直接挂。100 条 pairs 也就 4950 对，够用了。
 export const MAX_BATCH = 100;
+const MAX_OUT = 50; // pairs/matches 最多回 50 条，100 条全同就是 4950 对，全塞回去 agent 上下文先爆了
 const MAX_TITLE = 255;      // Jira summary 上限就是 255
 const MAX_SUMMARY = 5000;   // description 里 summary 段的截断
 const MAX_COMPONENT = 500;
@@ -59,7 +60,8 @@ function parseCount(raw, field) {
 }
 // 批量入口共用：过滤 null/非对象条目（保留原 index 方便对号），超限直接报错
 function cleanReports(raw, field = "reports") {
-  if (!Array.isArray(raw)) return { items: [], dropped: 0 };
+  // 不是数组就报错。以前静默当空批，调用方还以为"查过了没重复"
+  if (!Array.isArray(raw)) throw new Error(`${field} must be an array`);
   if (raw.length > MAX_BATCH)
     throw new Error(`${field} has ${raw.length} entries, max is ${MAX_BATCH} per call`);
   const items = [];
@@ -111,22 +113,37 @@ export function classifyComponent(rawInput = {}) {
   // 顺序别乱动。之前 service 放太靠前，ImsService 直接被吞成普通
   // service，telecom 那条永远轮不到；BluetoothGattService 同理。
   // 所以具体的先匹配，service 这种大词垫底。
+  // 具体的领域词排前面，provider/service/activity 这种组件形态词垫底。
+  // 以前 provider 在 tee 前面，KeystoreProvider 被判成普通 provider，
+  // remediation 给的全是 SQL 那套，完全跑偏。zip/archive 同理，
+  // ZipSlipService 以前就是个普通 service。
   const rules = [
     [["package", "installer", "ota", "update", "externalapi"], "installer-ota", "Silent install / update integrity surface"],
-    [["provider", "contentprovider"], "content-provider", "Data exposure / SQL injection surface"],
     [["tee", "keystore", "keymaster", "gatekeeper", "biometric"], "tee-security", "Trusted execution / credential surface"],
     [["telecom", "ims", "ril", "baseband", "modem"], "telecom", "Telephony stack surface"],
     [["bluetooth", "wifi", "nfc", "uwb"], "wireless", "Proximity attack surface"],
+    [["zip", "archive", "unzip", "extractor", "extraction", "traversal"], "archive-extraction", "Archive extraction / path traversal surface"],
     [["native", "jni", "so", "hal", "kernel", "driver"], "native", "Memory corruption surface"],
     [["permission", "appops", "accessibility"], "permission", "Permission model surface"],
+    [["provider", "contentprovider"], "content-provider", "Data exposure / SQL injection surface"],
     [["receiver", "broadcast"], "broadcast-receiver", "Intent spoofing surface"],
     [["activity", "deeplink", "webview"], "activity-deeplink", "Deeplink / WebView bridge surface"],
     [["service"], "service", "Background execution / privilege boundary"],
   ];
   const component = input.component ? truncate(input.component, MAX_COMPONENT) : null;
+  let hit = null;
   for (const [keywords, cls, note] of rules)
-    if (hasKeyword(words, keywords)) return { class: cls, note, component };
-  return { class: "app-logic", note: "General application logic surface", component };
+    if (hasKeyword(words, keywords)) { hit = { class: cls, note, component }; break; }
+  // 组件名只有形态词（CompressPreviewActivity 这种）或者啥也看不
+  // 出来时，瞄一眼标题/摘要有没有 zip-slip 强信号，不然
+  // remediation 只能给 activity 的通用话。只认这一个模式，
+  // 别的词不从正文猜，免得标题提一嘴蓝牙就误判。
+  if (!hit || hit.class === "activity-deeplink" || hit.class === "service") {
+    const text = `${truncate(input.title, MAX_TITLE)} ${truncate(input.summary, MAX_SUMMARY)}`.toLowerCase();
+    if (/zip[\s-]?slip|path traversal|directory traversal|archive extraction/.test(text))
+      return { class: "archive-extraction", note: "Archive extraction / path traversal surface", component };
+  }
+  return hit || { class: "app-logic", note: "General application logic surface", component };
 }
 
 // CVSS 3.1 这块照 FIRST 官方公式抄的，别自己“优化”。
@@ -145,6 +162,11 @@ const CVSS_VALUES = {
 };
 const CVSS_ORDER = ["AV", "AC", "PR", "UI", "S", "C", "I", "A"];
 const CVSS_ALLOWED = { AV: "NALP", AC: "LH", PR: "NLH", UI: "NR", S: "UC", C: "HLN", I: "HLN", A: "HLN" };
+// temporal 三件套，以前带 E:P/RL:O/RC:C 的向量直接被拒，人家 FIRST
+// 计算器导出来的就长这样。权重照规范 Table 16。
+const CVSS_TEMPORAL = { E: { X: 1, U: 0.91, P: 0.94, F: 0.97, H: 1 },
+  RL: { X: 1, O: 0.95, T: 0.96, W: 0.97, U: 1 },
+  RC: { X: 1, U: 0.92, R: 0.96, C: 1 } };
 
 function cvssRoundUp(x) {
   const intInput = Math.round(x * 100000);
@@ -167,6 +189,8 @@ export function cvssBaseScore(m) {
 }
 
 function cvssSeverity(score) {
+  // NaN 以前一路比下去全是 false，最后落到 Critical，吓死人
+  if (!Number.isFinite(score)) throw new Error(`invalid CVSS score: ${score}`);
   return score === 0 ? "None" : score < 4 ? "Low" : score < 7 ? "Medium"
     : score < 9 ? "High" : "Critical";
 }
@@ -176,15 +200,15 @@ export function parseCvssVector(vector) {
   // 尾斜杠、小写也各行其是。vector 是给人对账的，宁可报错。
   const parts = String(vector || "").trim().split("/");
   if (parts[0] !== "CVSS:3.1") throw new Error("vector must start with CVSS:3.1");
-  if (parts.length !== CVSS_ORDER.length + 1)
-    throw new Error(`vector must have exactly ${CVSS_ORDER.length} metrics`);
   const metrics = {};
   for (const part of parts.slice(1)) {
     const seg = part.split(":");
-    if (seg.length !== 2) throw new Error(`invalid CVSS metric: ${part}`);
+    if (seg.length !== 2) throw new Error(`invalid CVSS metric: ${echo(part)}`);
     const [key, value] = seg;
-    if (!CVSS_ORDER.includes(key) || value.length !== 1 || !CVSS_ALLOWED[key].includes(value))
-      throw new Error(`invalid CVSS metric: ${part}`);
+    const ok = CVSS_ORDER.includes(key)
+      ? value.length === 1 && CVSS_ALLOWED[key].includes(value)
+      : Object.hasOwn(CVSS_TEMPORAL, key) && Object.hasOwn(CVSS_TEMPORAL[key], value);
+    if (!ok) throw new Error(`invalid CVSS metric: ${echo(part)} (supported: base + temporal E/RL/RC)`);
     if (Object.hasOwn(metrics, key)) throw new Error(`duplicate CVSS metric: ${key}`);
     metrics[key] = value;
   }
@@ -226,14 +250,55 @@ function scopeOverride(raw) {
   throw new Error(`invalid scope: ${echo(raw)} (expected U/C)`);
 }
 
+// 跨版本字段别静默吞：3.1 传 attackRequirements、4.0 传 scope，
+// 以前直接忽略，调用方还以为生效了。报错说清是哪版的。
+const ONLY40 = ["attackRequirements", "exploitMaturity",
+  "subsequentConfidentiality", "subsequentIntegrity", "subsequentAvailability"];
+const OVERRIDE_FIELDS = ["attackVector", "attackComplexity", "privilegesRequired",
+  "userInteraction", "scope", "confidentiality", "integrity", "availability", ...ONLY40];
+const given = (input, f) => input[f] !== undefined && input[f] !== null && input[f] !== "";
+function rejectCrossVersion(input, version) {
+  if (version === "3.1") {
+    const bad = ONLY40.find(f => given(input, f));
+    if (bad) throw new Error(`${bad} is CVSS 4.0 only; drop it or pass cvssVersion:"4.0"`);
+  } else if (given(input, "scope")) {
+    throw new Error('scope is CVSS 3.1 only; 4.0 uses subsequentConfidentiality/Integrity/Availability');
+  }
+  // 给了 vector 又给 override，以前 override 被默默丢掉
+  if (input.vector) {
+    const bad = OVERRIDE_FIELDS.find(f => given(input, f));
+    if (bad) throw new Error(`${bad} override conflicts with supplied vector; pass one or the other`);
+  }
+}
+// AV 推导看哪儿：组件名、componentType、标题、摘要都算。
+// 以前只看组件名，componentType:"deeplink" 和标题里写的 deeplink
+// 全被忽略，AV 给 L，明明是网络可达。deep link / web view 分开写也认。
+function networkFacing(input) {
+  const text = [input.component, input.componentType, input.title, input.summary]
+    .map(x => truncate(x, MAX_SUMMARY)).join(" ");
+  return hasKeyword(componentWords(text), ["deeplink", "webview"]) ||
+    /deep[\s-]?link|web[\s-]?view/i.test(text);
+}
+
 function exportCvss31(rawInput = {}) {
   const input = asObject(rawInput);
+  rejectCrossVersion(input, "3.1");
   if (input.vector) {
     const metrics = parseCvssVector(input.vector);
     const baseScore = cvssBaseScore(metrics);
-    return { version: "3.1", vector: `CVSS:3.1/${CVSS_ORDER.map(k => `${k}:${metrics[k]}`).join("/")}`,
+    const tKeys = Object.keys(CVSS_TEMPORAL).filter(k => metrics[k]);
+    const out = { version: "3.1",
+      vector: `CVSS:3.1/${[...CVSS_ORDER, ...tKeys].map(k => `${k}:${metrics[k]}`).join("/")}`,
       baseScore, baseSeverity: cvssSeverity(baseScore), metrics, warnings: [],
       rationale: ["vector supplied by caller; scored with the FIRST CVSS 3.1 base formula"] };
+    if (tKeys.length) {
+      // temporal 分 = roundUp(base × E × RL × RC)，没给的按 X=1
+      const f = tKeys.reduce((a, k) => a * CVSS_TEMPORAL[k][metrics[k]], 1);
+      out.temporalScore = cvssRoundUp(baseScore * f);
+      out.temporalSeverity = cvssSeverity(out.temporalScore);
+      out.rationale.push("temporal metrics (E/RL/RC) applied on top of base score");
+    }
+    return out;
   }
   const why = []; // rationale 太长了，内部就叫 why
   const cls = classifyComponent(input).class;
@@ -248,7 +313,7 @@ function exportCvss31(rawInput = {}) {
   const impactKey = enumValue(IMPACT, input.impact, "medium", "impact");
   const exploitKey = enumValue(EXPLOITABILITY, input.exploitability, "poc", "exploitability");
   const AV = pick(metricOverride(input.attackVector, "AV", "attackVector"),
-    hasKeyword(componentWords(truncate(input.component, MAX_COMPONENT)), ["deeplink", "webview"]) ? "N"
+    networkFacing(input) ? "N"
       : cls === "wireless" || cls === "telecom" ? "A" : "L",
     `AV derived from component class ${cls} (deeplink/WebView=Network, wireless/telecom=Adjacent, else Local app)`);
   const AC = pick(metricOverride(input.attackComplexity, "AC", "attackComplexity"),
@@ -337,21 +402,28 @@ const CVSS40_DEPTH = {
 const CVSS40_ORDER = ["AV", "AC", "AT", "PR", "UI", "VC", "VI", "VA", "SC", "SI", "SA"];
 const CVSS40_ALLOWED = { AV: "NALP", AC: "LH", AT: "NP", PR: "NLH", UI: "NPA",
   VC: "HLN", VI: "HLN", VA: "HLN", SC: "HLN", SI: "HLN", SA: "HLN",
-  E: "APUX", CR: "HMLX", IR: "HMLX", AR: "HMLX", MSI: "SHLNX", MSA: "SHLNX" };
+  E: "APUX", CR: "HMLX", IR: "HMLX", AR: "HMLX", MSI: "SHLNX", MSA: "SHLNX",
+  // supplemental：不影响分数，但向量里带了就得认、得原样保留，
+  // 以前 S:P/AU:Y 这种直接报错。U 的值是单词（Red/Amber...）特殊点
+  S: "NPX", AU: "NYX", R: "AUIX", RE: "LMHX" };
+const CVSS40_URGENCY = ["X", "Clear", "Green", "Amber", "Red"];
 const CVSS40_OPTIONAL = ["E", "CR", "IR", "AR", "MSI", "MSA"];
+const CVSS40_SUPPLEMENTAL = ["S", "AU", "R", "RE", "U"];
 
 export function parseCvss40Vector(vector) {
   const parts = String(vector || "").trim().split("/");
   if (parts[0] !== "CVSS:4.0") throw new Error("vector must start with CVSS:4.0");
   const metrics = {};
   let lastIdx = -1;
-  const order = [...CVSS40_ORDER, ...CVSS40_OPTIONAL];
+  const order = [...CVSS40_ORDER, ...CVSS40_OPTIONAL, ...CVSS40_SUPPLEMENTAL];
   for (const part of parts.slice(1)) {
     const seg = part.split(":");
     if (seg.length !== 2) throw new Error(`invalid CVSS 4.0 metric: ${echo(part)}`);
     const [key, value] = seg;
-    if (!Object.hasOwn(CVSS40_ALLOWED, key) || value.length !== 1 || !CVSS40_ALLOWED[key].includes(value))
-      throw new Error(`invalid CVSS 4.0 metric: ${echo(part)} (supported: base + E/CR/IR/AR/MSI/MSA)`);
+    const ok = key === "U" ? CVSS40_URGENCY.includes(value)
+      : Object.hasOwn(CVSS40_ALLOWED, key) && value.length === 1 && CVSS40_ALLOWED[key].includes(value);
+    if (!ok)
+      throw new Error(`invalid CVSS 4.0 metric: ${echo(part)} (supported: base + E/CR/IR/AR/MSI/MSA + supplemental S/AU/R/RE/U)`);
     if (Object.hasOwn(metrics, key)) throw new Error(`duplicate CVSS 4.0 metric: ${key}`);
     // 官方要求指标按固定顺序，乱序 vector 直接拒，省得对账时吵
     const idx = order.indexOf(key);
@@ -422,7 +494,10 @@ export function cvss40Score(m) {
     lowerScore(4, eq5 < 2 ? eq5 + 1 : null) *
       dist("eq5", ["E"], CVSS40_MAX_COMPOSED.eq5[eq5], CVSS40_DEPTH.eq5[eq5]),
   ].filter(x => !Number.isNaN(x));
-  const mean = proportional.reduce((a, b) => a + b, 0) / proportional.length;
+  // 全是最低档时 proportional 是空的（212221 这种），以前 0/0=NaN，
+  // 分数 NaN、severity 还标 Critical。没下一档可扣就按查表值走。
+  const mean = proportional.length
+    ? proportional.reduce((a, b) => a + b, 0) / proportional.length : 0;
   const raw = Math.max(0, Math.min(10, lookup - mean));
   // 参考实现带个小 epsilon 再四舍五入，免得 8.35 这种边界飘
   return { baseScore: Math.round((raw + 1e-6) * 10) / 10, macroVector };
@@ -430,6 +505,7 @@ export function cvss40Score(m) {
 
 function exportCvss40(rawInput = {}) {
   const input = asObject(rawInput);
+  rejectCrossVersion(input, "4.0");
   if (input.vector) {
     const metrics = parseCvss40Vector(input.vector);
     const { baseScore, macroVector } = cvss40Score(metrics);
@@ -437,10 +513,12 @@ function exportCvss40(rawInput = {}) {
     const hasE = ["CR", "IR", "AR", "MSI", "MSA"].some(k => metrics[k] && metrics[k] !== "X");
     return { version: "4.0",
       nomenclature: `CVSS-B${hasT ? "T" : ""}${hasE ? "E" : ""}`,
-      vector: `CVSS:4.0/${[...CVSS40_ORDER, ...CVSS40_OPTIONAL]
+      vector: `CVSS:4.0/${[...CVSS40_ORDER, ...CVSS40_OPTIONAL, ...CVSS40_SUPPLEMENTAL]
         .filter(k => metrics[k]).map(k => `${k}:${metrics[k]}`).join("/")}`,
       baseScore, baseSeverity: cvssSeverity(baseScore), metrics, macroVector, warnings: [],
-      rationale: ["vector supplied by caller; scored with the FIRST CVSS 4.0 MacroVector lookup + interpolation"] };
+      rationale: ["vector supplied by caller; scored with the FIRST CVSS 4.0 MacroVector lookup + interpolation",
+        ...(CVSS40_SUPPLEMENTAL.some(k => metrics[k])
+          ? ["supplemental metrics (S/AU/R/RE/U) preserved; they do not affect the score"] : [])] };
   }
   const why = [];
   const cls = classifyComponent(input).class;
@@ -462,7 +540,7 @@ function exportCvss40(rawInput = {}) {
     return v;
   };
   const AV = pick(ovr(input.attackVector, "NALP", "attackVector"),
-    hasKeyword(componentWords(truncate(input.component, MAX_COMPONENT)), ["deeplink", "webview"]) ? "N"
+    networkFacing(input) ? "N"
       : cls === "wireless" || cls === "telecom" ? "A" : "L",
     `AV derived from component class ${cls} (deeplink/WebView=Network, wireless/telecom=Adjacent, else Local app)`);
   const AC = pick(ovr(input.attackComplexity, "LH", "attackComplexity"),
@@ -588,6 +666,10 @@ export function scoreVuln(rawInput = {}) {
   if (vector && !vector.startsWith("CVSS:3.1/")) delete for31.vector;
   const for40 = { ...input, cvssVersion: "4.0" };
   if (vector && !vector.startsWith("CVSS:4.0/")) delete for40.vector;
+  // 并排算时把对方版本的专属字段剥掉，不然带 exploitMaturity 进
+  // score 会在 3.1 槽抛错。直接调 export-cvss 传错版本还是报错。
+  for (const f of ONLY40) delete for31[f];
+  delete for40.scope;
   // UI 取值两版不一样（3.1 是 N/R，4.0 是 N/P/A），并排算时互译别抛错
   const ui = String(input.userInteraction || "").trim().toUpperCase();
   if (ui === "P" || ui === "A") for31.userInteraction = "R";
@@ -608,6 +690,7 @@ const REMEDIATION = {
   "telecom": ["Validate IMS/RIL message fields before use", "Require privileged permission for telephony actions", "Fuzz modem-facing parsers with malformed PDUs"],
   "wireless": ["Require pairing/bonding for sensitive characteristics", "Validate lengths in GATT/profile parsers", "Rate-limit connection attempts and require user confirmation for new bonds"],
   "installer-ota": ["Verify package signature and installer source", "Require user confirmation for installs", "Sign OTA payloads and enforce anti-rollback"],
+  "archive-extraction": ["Canonicalize each entry path and reject anything escaping the target dir (zip-slip)", "Reject absolute paths and ../ segments before writing", "Do not follow symlinks/hardlinks from archive entries", "Cap entry count and total uncompressed size (zip bomb)"],
   "permission": ["Check permission at use site, not only at entry", "Avoid confused-deputy flows; clear identity when acting for callers"],
   "app-logic": ["Validate all external input", "Apply least privilege", "Add regression tests for the reported case"],
 };
@@ -821,7 +904,10 @@ function componentLeaf(report = {}) {
 // 2000 条就是近 200 万次重复 token 化，纯浪费。
 function prepare(report) {
   const r = asObject(report);
+  // desc = 只看标题+摘要。光组件名一样不算重复的证据（见下面封顶）
+  const desc = { title: r.title, summary: r.summary };
   return { report: r, tokens: reportTokens(r), concepts: reportConcepts(r),
+    descTokens: reportTokens(desc), descConcepts: reportConcepts(desc),
     leaf: componentLeaf(r), cls: classifyComponent(r).class };
 }
 
@@ -861,6 +947,15 @@ function similarityPrepared(a, b) {
     similarity = 0.59;
     signals.push(`different data type (${aData.join("/")} vs ${bData.join("/")}): capped at likely-duplicate`);
   }
+  // 只有组件名撞上、正文一个词/概念都不共享：以前两份只有
+  // component 的报告相似度直接 1.0 判 duplicate。同组件顶多
+  // possible，留给人看。
+  const descShared = [...a.descTokens].some(t => b.descTokens.has(t)) ||
+    [...a.descConcepts].some(c => b.descConcepts.has(c));
+  if (!descShared && similarity > 0.39) {
+    similarity = 0.39;
+    signals.push("only the component name matches, no shared title/summary terms: capped at possible-duplicate");
+  }
   similarity = Math.min(1, Math.round(similarity * 1000) / 1000);
   const verdict = similarity >= 0.6 ? "duplicate"
     : similarity >= 0.4 ? "likely-duplicate"
@@ -890,18 +985,37 @@ function parseThreshold(raw) {
 export function findDuplicates(rawInput = {}) {
   const input = asObject(rawInput);
   const threshold = parseThreshold(input.threshold);
-  if (Object.hasOwn(input, "report") && input.report !== undefined &&
-      (asObject(input.report) === input.report || Array.isArray(input.candidates))) {
+  // 两种模式二选一，别混。以前 report 不带 candidates、candidates
+  // 不带 report、两个模式一起传，全都静默返回空/随便选一个。
+  const hasReport = input.report !== undefined && input.report !== null;
+  const hasCandidates = input.candidates !== undefined && input.candidates !== null;
+  const hasReports = input.reports !== undefined && input.reports !== null;
+  if (hasReports && (hasReport || hasCandidates))
+    throw new Error("find-duplicates: pass either report+candidates or reports (pair mode), not both");
+  if (hasCandidates && !hasReport)
+    throw new Error("find-duplicates: candidates needs a report to compare against");
+  if (hasReport && !hasCandidates)
+    throw new Error("find-duplicates: report needs candidates to compare against");
+  if (!hasReport && !hasReports)
+    throw new Error("find-duplicates: pass report+candidates or reports (pair mode)");
+  if (hasReport) {
+    if (!input.report || typeof input.report !== "object" || Array.isArray(input.report))
+      throw new Error("find-duplicates: report must be an object");
+    if (![input.report.title, input.report.summary, input.report.component]
+        .some(x => typeof x === "string" && x.trim()))
+      throw new Error("find-duplicates: report needs at least a title, summary or component");
     const { items, dropped } = cleanReports(input.candidates, "candidates");
     const base = prepare(input.report);
-    const matches = items
+    const all = items
       .map(({ report: c, index }) => ({ index,
         title: truncate(c.title, MAX_TITLE) || "(untitled)",
         component: c.component ? truncate(c.component, MAX_COMPONENT) : null,
         ...similarityPrepared(base, prepare(c)) }))
       .filter(m => m.similarity >= threshold)
       .sort((x, y) => y.similarity - x.similarity);
-    return { threshold, checked: items.length, dropped, matches };
+    return { threshold, checked: items.length, dropped,
+      totalMatches: all.length, truncated: all.length > MAX_OUT,
+      matches: all.slice(0, MAX_OUT) };
   }
   const { items, dropped } = cleanReports(input.reports);
   const prepared = items.map(({ report, index }) => ({ ...prepare(report), index }));
@@ -914,7 +1028,9 @@ export function findDuplicates(rawInput = {}) {
           b: { index: prepared[j].index, title: truncate(prepared[j].report.title, MAX_TITLE) || "(untitled)" }, ...sim });
     }
   pairs.sort((x, y) => y.similarity - x.similarity);
-  return { threshold, checked: items.length, dropped, pairs };
+  return { threshold, checked: items.length, dropped,
+    totalPairs: pairs.length, truncated: pairs.length > MAX_OUT,
+    pairs: pairs.slice(0, MAX_OUT) };
 }
 
 export function triageBatch(rawInput = {}) {
@@ -934,12 +1050,13 @@ export function triageBatch(rawInput = {}) {
   }
   scored.sort((a, b) => b.score - a.score);
   const reports = items.map(x => x.report);
-  const duplicates = findDuplicates({ reports, threshold: 0.4 }).pairs
+  const dup = findDuplicates({ reports, threshold: 0.4 });
+  const duplicates = dup.pairs
     .map(pair => ({ ...pair,
       a: { ...pair.a, index: items[pair.a.index].index },
       b: { ...pair.b, index: items[pair.b.index].index } }));
   return { count: scored.length, dropped, failed: errors.length, errors, queue: scored,
     summary: scored.reduce((acc, x) => (acc[x.severity] = (acc[x.severity] || 0) + 1, acc), {}),
-    // 队列里顺手标一下重复，免得同一个洞开两张单
-    duplicates };
+    // 队列里顺手标一下重复，免得同一个洞开两张单（最多 50 对，多的计数）
+    duplicates, totalDuplicates: dup.totalPairs, duplicatesTruncated: dup.truncated };
 }

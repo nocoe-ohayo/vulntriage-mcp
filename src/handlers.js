@@ -14,22 +14,46 @@ function guard(fn) {
 const asPayload = (payload) =>
   payload && typeof payload === "object" && !Array.isArray(payload) ? { ...payload } : {};
 
-export const scoreVulnAction = guard(async (payload) => scoreVuln(asPayload(payload)));
-export const classifyComponentAction = guard(async (payload) => classifyComponent(asPayload(payload)));
-export const suggestRemediationAction = guard(async (payload) => suggestRemediation(asPayload(payload)));
+// manifest 里 required:true 的字段在这儿真拦一下。以前只写在
+// manifest 上装样子，{} 传进来照样出分，agent 还以为查过了。
+// core 函数本身不拦（内部互相调用时 title 本来就可有可无）。
+function need(p, field) {
+  if (typeof p[field] !== "string" || !p[field].trim())
+    throw new Error(`missing required field: ${field}`);
+}
+// Rovo 有时候把数组塞成 JSON 字符串传过来（踩过），这里兜一下。
+// 但解析失败必须报错：以前静默变空数组，坏 JSON 和"没重复"长一个样。
+function parseJsonField(p, key, kind) {
+  if (typeof p[key] !== "string") return;
+  try { p[key] = JSON.parse(p[key]); }
+  catch { throw new Error(`invalid JSON in ${key}: ${p[key].slice(0, 80)}`); }
+  const ok = kind === "array" ? Array.isArray(p[key])
+    : p[key] && typeof p[key] === "object" && !Array.isArray(p[key]);
+  if (!ok) throw new Error(`${key} must be a JSON ${kind}`);
+}
+
+export const scoreVulnAction = guard(async (payload) => {
+  const p = asPayload(payload); need(p, "title"); return scoreVuln(p);
+});
+export const classifyComponentAction = guard(async (payload) => {
+  const p = asPayload(payload); need(p, "component"); return classifyComponent(p);
+});
+export const suggestRemediationAction = guard(async (payload) => {
+  const p = asPayload(payload); need(p, "component"); return suggestRemediation(p);
+});
 export const triageBatchAction = guard(async (payload) => {
-  // Rovo 有时候把数组塞成 JSON 字符串传过来（踩过），这里兜一下。
-  // 解析出 null/对象这种非数组也别崩，core 那边按空批处理。
   const p = asPayload(payload);
-  if (typeof p.reports === "string") { try { p.reports = JSON.parse(p.reports); } catch { p.reports = []; } }
+  if (p.reports === undefined || p.reports === null)
+    throw new Error("missing required field: reports");
+  parseJsonField(p, "reports", "array");
   return triageBatch(p);
 });
 export const exportCvssAction = guard(async (payload) => exportCvss(asPayload(payload)));
 export const findDuplicatesAction = guard(async (payload) => {
   const p = asPayload(payload);
-  for (const key of ["report", "candidates", "reports"]) {
-    if (typeof p[key] === "string") { try { p[key] = JSON.parse(p[key]); } catch { p[key] = key === "report" ? {} : []; } }
-  }
+  parseJsonField(p, "report", "object");
+  parseJsonField(p, "candidates", "array");
+  parseJsonField(p, "reports", "array");
   return findDuplicates(p);
 });
 
@@ -84,6 +108,7 @@ const PROJECT_KEY_RE = /^[A-Z][A-Z0-9_]{1,9}$/;
 // index.js 里接 api.asUser().requestJira，test 里塞假的。
 export const generateJiraIssueAction = guard(async (payload, createIssue) => {
   const p = asPayload(payload);
+  need(p, "title");
   const draft = generateJiraIssue(p);
   // 默认只出草稿。真建单必须显式 create:true，怕 agent 手滑
   if (!p.projectKey || p.create !== true) return { created: false, draft };

@@ -29,18 +29,19 @@ test("handler: score/classify/remediation pass through with full fields", async 
     "content-provider");
   const r = await suggestRemediationAction(silentInstall);
   assert.ok(r.steps.length >= 3);
-  // 空 payload 不炸，Rovo 偶尔就传个 {}
-  assert.ok((await scoreVulnAction()).score >= 0);
-  assert.ok((await scoreVulnAction(null)).score >= 0);
+  // title 是 manifest 必填，空 payload 现在明确报错（以前静默出分）
+  assert.match((await scoreVulnAction()).error, /missing required field: title/);
+  assert.match((await scoreVulnAction(null)).error, /missing required field: title/);
 });
 
-test("handler: triage-batch accepts JSON-string reports, bad JSON -> empty", async () => {
+test("handler: triage-batch accepts JSON-string reports, bad JSON errors", async () => {
   const reports = [{ title: "a", impact: "low" }, { title: "b", impact: "critical" }];
   const fromString = await triageBatchAction({ reports: JSON.stringify(reports) });
   assert.equal(fromString.count, 2);
   assert.equal(fromString.queue[0].title, "b");
-  assert.equal((await triageBatchAction({ reports: "not json{" })).count, 0);
-  assert.equal((await triageBatchAction()).count, 0);
+  // 坏 JSON 以前静默空批，跟"没报告"分不清，现在报错
+  assert.match((await triageBatchAction({ reports: "not json{" })).error, /invalid JSON in reports/);
+  assert.match((await triageBatchAction()).error, /missing required field: reports/);
 });
 
 test("handler: export-cvss returns error object instead of throwing", async () => {
@@ -62,10 +63,9 @@ test("handler: find-duplicates parses JSON strings and string threshold", async 
   assert.equal(r.threshold, 0.4);
   assert.equal(r.matches.length, 1);
   assert.equal(r.matches[0].verdict, "duplicate");
-  // 坏 JSON 兜底成空，不抛
-  const empty = await findDuplicatesAction({ report: "{bad", candidates: "[bad", reports: "x" });
-  assert.equal(empty.checked, 0);
-  assert.deepEqual(empty.matches, []);
+  // 坏 JSON 报错，别装查过
+  assert.match((await findDuplicatesAction({ report: "{bad", candidates: "[]" })).error,
+    /invalid JSON in report/);
 });
 
 test("handler: jira draft only by default, create fn never called", async () => {

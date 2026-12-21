@@ -146,7 +146,7 @@ VulnTriage MCP**, and ask: *"Score this report: exported ContactsProvider,
 no permission guard, high impact, functional exploit."*
 
 Version note: `package.json` (and the local MCP server's reported
-version) tracks the deployed Forge app version — currently **2.2.0**,
+version) tracks the deployed Forge app version — currently **2.5.0**,
 the 7-tool build. Forge assigns its own deployment version on every
 `forge deploy`, so after a redeploy the Forge console may show a newer
 number than the repo until `package.json` is bumped to match; the tool
@@ -155,7 +155,7 @@ surface in `manifest.yml` is the source of truth either way.
 ## Architecture
 
 ```
-manifest.yml        rovo:mcp module + 7 actions, read/write jira-work scopes
+manifest.yml        rovo:mcp module + 7 actions, write-only jira-work scope
 src/index.js        Forge entry; wires the real Jira create call into handlers
 src/handlers.js     Handler logic (JSON-string fallbacks, draft-vs-create gate)
 src/lib/triage.js   Pure scoring/CVSS/duplicate/remediation core (no I/O)
@@ -176,7 +176,7 @@ see [LICENSE](LICENSE).
 ## nocoe's Android security toolbox
 
 - [MetaXray](https://github.com/nocoe-ohayo/metaxray) — zero-upload image metadata audit/scrub in the browser, re-audit 100→0
-- [cn-sdk-atlas](https://github.com/nocoe-ohayo/cn-sdk-atlas) — Chinese Android SDK fingerprint database + detector CLI, 56 SDKs
-- [APKHawk](https://github.com/nocoe-ohayo/apkhawk) — zero-dependency APK security scanner CLI, 30 rules, SARIF output
-- [android-vuln-hunter-skills](https://github.com/nocoe-ohayo/android-vuln-hunter-skills) — 13 agent skills that audit APKs like an Android security researcher
+- [cn-sdk-atlas](https://github.com/nocoe-ohayo/cn-sdk-atlas) — Chinese Android SDK fingerprint database + detector CLI, 63 SDKs
+- [APKHawk](https://github.com/nocoe-ohayo/apkhawk) — zero-dependency APK security scanner CLI, 34 rules, SARIF output
+- [android-vuln-hunter-skills](https://github.com/nocoe-ohayo/android-vuln-hunter-skills) — 16 agent skills that audit APKs like an Android security researcher
 - **VulnTriage MCP** (this repo) — deterministic vuln triage MCP tools: scoring / CVSS / dedupe / Jira drafts

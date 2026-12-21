@@ -185,8 +185,8 @@ modules:
     - key: duplicatesFn
       handler: index.findDuplicatesAction
 permissions:
+  # 只建单、从不读单，write 就够了（以前还带 read，权限过宽）
   scopes:
-    - read:jira-work
     - write:jira-work
 app:
   # 2027-01-05 起 rovo:mcp 没这块不让部署，先补上，省得评审期翻车

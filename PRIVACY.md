@@ -26,8 +26,7 @@ makes no network calls at all.
 actual Jira issue only when the caller explicitly passes `create=true`
 together with a project key, and it does so as the invoking user
 (`api.asUser()`), so the issue lands in your own Jira project under your
-own permissions. The app requests the `read:jira-work` and
-`write:jira-work` scopes solely for that optional create call.
+own permissions. The app requests only the `write:jira-work` scope, solely for that optional create call.
 
 ## What we never do
 

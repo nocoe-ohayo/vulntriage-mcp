@@ -25,13 +25,13 @@ const schema = (properties, required = []) =>
   ({ type: "object", properties, ...(required.length ? { required } : {}) });
 const reportSchema = schema(reportProps);
 const TOOLS = {
-  score_vuln: { fn: scoreVuln, description: "Score an Android vuln 0-100 with severity/SLA/rationale", inputSchema: reportSchema },
-  classify_component: { fn: classifyComponent, description: "Classify Android component attack surface",
+  score_vuln: { fn: scoreVuln, required: ["title"], description: "Score an Android vuln 0-100 with severity/SLA/rationale", inputSchema: schema(reportProps, ["title"]) },
+  classify_component: { fn: classifyComponent, required: ["component"], description: "Classify Android component attack surface",
     inputSchema: schema({ component: reportProps.component, componentType: reportProps.componentType }, ["component"]) },
-  suggest_remediation: { fn: suggestRemediation, description: "Remediation + verification steps", inputSchema: reportSchema },
-  generate_jira_issue: { fn: generateJiraIssue, description: "Draft a Jira issue from a vuln report (draft only locally; create:true is ignored)",
-    inputSchema: schema({ ...reportProps, issuetype: str("Jira issue type, default Bug") }) },
-  triage_batch: { fn: triageBatch, description: "Score and rank a batch of reports, flagging likely duplicates",
+  suggest_remediation: { fn: suggestRemediation, required: ["component"], description: "Remediation + verification steps", inputSchema: schema(reportProps, ["component"]) },
+  generate_jira_issue: { fn: generateJiraIssue, required: ["title"], description: "Draft a Jira issue from a vuln report (draft only locally; create:true is ignored)",
+    inputSchema: schema({ ...reportProps, issuetype: str("Jira issue type, default Bug") }, ["title"]) },
+  triage_batch: { fn: triageBatch, required: ["reports"], description: "Score and rank a batch of reports, flagging likely duplicates",
     inputSchema: schema({ reports: { anyOf: [
       { type: "array", maxItems: 100, items: { type: "object", properties: reportProps } },
       { type: "string", description: "JSON array as string (same as Forge action)" }] } }, ["reports"]) },
@@ -62,15 +62,26 @@ const TOOLS = {
         { type: "string", description: "JSON array as string" }] },
       threshold: { type: "number", minimum: 0, maximum: 1, description: "Similarity threshold, default 0.25" } }) },
 };
-// 字符串形式的 reports/candidates/report 跟 Forge handler 一样兜底解析，
-// 以前本地版不解析，同一工具两端行为不一致，传字符串静默返回空批。
+// 字符串形式的 reports/candidates/report 跟 Forge handler 一样兜底解析。
+// 解析失败就报错，别静默空批（跟 handler 那边一个口径）。
 function normalizeArgs(name, args) {
   const a = { ...args };
-  const parse = (key, fallback) => {
-    if (typeof a[key] === "string") { try { a[key] = JSON.parse(a[key]); } catch { a[key] = fallback; } }
+  const parse = (key, kind) => {
+    if (typeof a[key] !== "string") return;
+    try { a[key] = JSON.parse(a[key]); }
+    catch { throw new Error(`invalid JSON in ${key}: ${a[key].slice(0, 80)}`); }
+    const ok = kind === "array" ? Array.isArray(a[key])
+      : a[key] && typeof a[key] === "object" && !Array.isArray(a[key]);
+    if (!ok) throw new Error(`${key} must be a JSON ${kind}`);
   };
-  if (name === "triage_batch") parse("reports", []);
-  if (name === "find_duplicates") { parse("report", {}); parse("candidates", []); parse("reports", []); }
+  if (name === "triage_batch") parse("reports", "array");
+  if (name === "find_duplicates") { parse("report", "object"); parse("candidates", "array"); parse("reports", "array"); }
+  // 必填跟 manifest 对齐，schema 写了 required 也得真拦
+  for (const f of TOOLS[name].required || []) {
+    const v = a[f];
+    if (v === undefined || v === null || (typeof v === "string" && !v.trim()))
+      throw new Error(`missing required field: ${f}`);
+  }
   return a;
 }
 
@@ -85,7 +96,7 @@ function handleLine(line) {
   const reply = (result) => send({ jsonrpc: "2.0", id: msg.id ?? null, result });
   const replyError = (code, message) =>
     send({ jsonrpc: "2.0", id: msg.id ?? null, error: { code, message } });
-  if (msg.method === "initialize") return reply({ protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "vulntriage-mcp", version: "2.2.0" } });
+  if (msg.method === "initialize") return reply({ protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "vulntriage-mcp", version: "2.5.0" } });
   if (msg.method === "ping") return reply({});
   if (msg.method === "tools/list") return reply({ tools: Object.entries(TOOLS).map(([name, t]) =>
     ({ name, description: t.description, inputSchema: t.inputSchema })) });
