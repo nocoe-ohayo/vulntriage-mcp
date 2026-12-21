@@ -155,8 +155,10 @@ modules:
       actionType: GET
       description: >
         Find duplicates of a report among candidates (or duplicate pairs
-        inside a batch) by explainable token similarity, with shared
-        terms and per-signal rationale.
+        inside a batch) by explainable token similarity plus a bilingual
+        (Chinese/English) concept map, so the same bug filed in Chinese
+        and English still matches. Returns shared terms/concepts and
+        per-signal rationale.
       inputs:
         report: { title: Report JSON object as string, type: string, required: false }
         candidates: { title: Candidates JSON array as string, type: string, required: false }

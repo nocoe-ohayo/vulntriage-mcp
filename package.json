@@ -11,7 +11,8 @@
   "scripts": {
     "demo": "node demo/demo.js",
     "mcp:local": "node src/mcp-local.js",
-    "test": "node --test"
+    "test": "node --test",
+    "eval:dedupe": "node eval/run-dedupe-eval.js"
   },
   "type": "module",
   "version": "2.2.0",

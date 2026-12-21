@@ -25,7 +25,7 @@ Demo video: https://youtu.be/f6VIFpMoMG4
 | `generate-jira-issue` | Ready-to-file Jira Bug draft; creates it only on explicit `create=true` + project key |
 | `triage-batch` | Scores and ranks a batch of reports into a prioritized queue, flagging likely duplicates |
 | `export-cvss` | CVSS 3.1 **or 4.0** vector + base score: derive each metric from triage fields with rationale, override any metric, or score a supplied vector (version auto-detected) |
-| `find-duplicates` | Duplicate detection by explainable token similarity — shared terms and per-signal rationale, no embeddings |
+| `find-duplicates` | Duplicate detection by explainable token + bilingual (zh/en) concept similarity — shared terms/concepts and per-signal rationale, no embeddings |
 
 Scoring weighs impact, exploitability, exported-without-permission state,
 user interaction, privilege escalation, persistence and version spread —
@@ -45,20 +45,42 @@ land in the generated Jira Bug.
 
 Duplicate detection tokenizes title/summary/component (camelCase and
 package names split, stopwords dropped; Chinese reports are segmented with
-`Intl.Segmenter` plus character bigrams), computes Jaccard similarity,
-adds same-component (+0.15) and same-class (+0.05) signals, and returns
-the shared terms behind every verdict (`duplicate` ≥ 0.60,
-`likely-duplicate` ≥ 0.40, `possible-duplicate` ≥ 0.25). The demo's
-reworded contacts-provider report matches the original at 0.73.
+`Intl.Segmenter` plus character bigrams) and computes token Jaccard
+similarity. A second, bilingual signal maps Chinese and English keywords
+to canonical concepts （联系人/contacts, 静默安装/silent install,
+中间人/MITM, …) and takes the concept-set Jaccard, so the same bug filed
+in Chinese and in English — near-zero shared tokens — still matches.
+Same-component (+0.15) and same-class (+0.05) bonuses apply on top, a
+data-type conflict (contacts vs SMS provider) caps the score below
+`duplicate`, and every verdict returns the shared terms/concepts behind
+it (`duplicate` ≥ 0.60, `likely-duplicate` ≥ 0.40,
+`possible-duplicate` ≥ 0.25). The demo's reworded contacts-provider
+report matches the original at 0.95.
+
+Measured on a 40-pair hand-labelled set (20 duplicate / 20 distinct,
+en–en + zh–zh + zh–en, hard negatives included;
+[docs/dedupe-eval.md](docs/dedupe-eval.md), reproduce with
+`npm run eval:dedupe`):
+
+| Threshold | TP | FP | FN | TN | Precision | Recall |
+|---|---|---|---|---|---|---|
+| ≥ 0.40 (flag for review) | 20 | 5 | 0 | 15 | 0.800 | 1.000 |
+| ≥ 0.60 (`duplicate` verdict) | 20 | 0 | 0 | 20 | 1.000 | 1.000 |
+
+All 8 cross-language duplicate pairs are judged `duplicate`; before the
+concept map they scored 0.00–0.29 (`distinct`). The set is synthetic and
+authored in-repo — a regression benchmark, not a held-out estimate; see
+the eval doc for the false positives and limitations.
 
 ## Try it in 30 seconds (no Atlassian account)
 
 Requires **Node.js ≥ 20** (declared in `package.json` `engines`).
 
 ```bash
-npm test        # 58 unit tests (incl. CVSS reference vectors, handler tests, MCP smoke test)
+npm test        # 64 unit tests (incl. CVSS reference vectors, handler tests, MCP smoke test, dedupe eval)
 npm run demo    # scores 5 synthetic reports with CVSS, duplicate check, ranked queue + Jira draft
 npm run mcp:local   # stdio MCP server; point any MCP client at it
+npm run eval:dedupe # duplicate-detection precision/recall on the 40-pair labelled set
 ```
 
 Naming note: the Forge/Rovo tools use hyphens (`score-vuln`,
@@ -139,6 +161,7 @@ src/handlers.js     Handler logic (JSON-string fallbacks, draft-vs-create gate)
 src/lib/triage.js   Pure scoring/CVSS/duplicate/remediation core (no I/O)
 src/mcp-local.js    Stdio MCP server serving the same tools locally
 demo/               Synthetic reports + demo runner
+eval/               Labelled dedupe pairs (40) + precision/recall runner
 test/               node:test unit tests (core + handlers + manifest consistency)
 ```
 

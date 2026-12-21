@@ -52,7 +52,7 @@ const TOOLS = {
       subsequentConfidentiality: { type: "string", enum: ["none", "low", "high"], description: "CVSS 4.0 SC" },
       subsequentIntegrity: { type: "string", enum: ["none", "low", "high"], description: "CVSS 4.0 SI" },
       subsequentAvailability: { type: "string", enum: ["none", "low", "high"], description: "CVSS 4.0 SA" } }) },
-  find_duplicates: { fn: findDuplicates, description: "Find duplicate reports by explainable token similarity",
+  find_duplicates: { fn: findDuplicates, description: "Find duplicate reports by explainable token + bilingual (zh/en) concept similarity",
     inputSchema: schema({
       report: { anyOf: [{ type: "object", properties: reportProps },
         { type: "string", description: "JSON object as string (same as Forge action)" }] },

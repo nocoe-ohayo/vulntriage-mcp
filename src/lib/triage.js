@@ -682,14 +682,120 @@ const ZH_STOP = new Set(["的", "了", "是", "在", "和", "与", "或", "可�
 let zhSegmenter = null;
 try { zhSegmenter = new Intl.Segmenter("zh", { granularity: "word" }); } catch { /* 老运行时没 ICU，bigram 够用 */ }
 
-export function reportTokens(rawReport = {}) {
-  const report = asObject(rawReport);
-  // 先截断再分词，10 万字 title 不该把 token 化拖成 DoS
-  const text = [truncate(report.title, MAX_TITLE), truncate(report.summary, MAX_SUMMARY),
+// 跨语言查重：中文报告和英文报告 token 几乎不重叠（只剩组件名），
+// 同一个洞以前判 distinct。不上 embedding/翻译模型，用一张确定性
+// 双语概念表：中英文关键词都映射到同一个 canonical concept，
+// 两边概念集的 Jaccard 作为第二路信号。表里只放漏洞领域词
+// （组件/数据/攻击类型），不放 read/leak/file 这种泛词，
+// 不然随便两个报告都共享一堆概念。英文词按词边界匹配
+// （词集查表，多词短语查规范化文本），中文按子串匹配。
+// 注意驼峰已拆开：WebView -> "web view"，JavaScript -> "java script"，
+// 所以英文表里两种写法都要有。
+const CONCEPTS = [
+  // 组件 / 攻击面
+  ["exported", ["exported"], ["导出"]],
+  ["permission", ["permission", "permissions", "unguarded"], ["权限"]],
+  ["unauthenticated", ["unauthenticated", "unauthorized"], ["未授权", "未认证", "无需认证"]],
+  ["provider", ["provider"], ["内容提供者", "提供者"]],
+  ["database", ["database", "db", "sqlite"], ["数据库"]],
+  ["query", ["query", "queries"], ["查询"]],
+  ["deeplink", ["deeplink", "deep link", "applink", "app link"], ["深链", "深度链接"]],
+  ["webview", ["webview", "web view"], ["内嵌网页", "网页容器", "webview"]],
+  ["javascript-bridge", ["javascript", "java script", "bridge"], ["桥接", "原生桥", "js桥", "js 桥", "脚本桥"]],
+  ["untrusted-origin", ["untrusted", "attacker page", "attacker site"], ["不可信", "攻击者页面", "恶意网页", "恶意页面", "恶意网站"]],
+  ["installer", ["installer", "install service"], ["安装器", "安装服务"]],
+  ["package", ["package", "apk"], ["软件包", "安装包"]],
+  ["silent-install", ["silent", "silently"], ["静默", "无声安装"]],
+  ["user-confirmation", ["confirmation", "consent", "user interaction"], ["用户确认", "确认弹窗", "用户同意"]],
+  ["ota-update", ["ota", "firmware", "update package"], ["固件", "升级包", "ota"]],
+  ["signature", ["signature", "signing"], ["签名", "验签"]],
+  ["downgrade", ["downgrade", "rollback"], ["降级", "回滚"]],
+  ["archive-extraction", ["archive", "zip", "extract", "extraction", "unzip"], ["压缩包", "解压", "归档"]],
+  ["path-traversal", ["path traversal", "directory traversal", "traversal", "traverse", "../"], ["穿越", "路径遍历"]],
+  ["file-manager", ["file manager"], ["文件管理器"]],
+  ["symlink", ["symlink", "symbolic link"], ["符号链接", "软链接"]],
+  ["backup", ["backup", "restore"], ["备份", "恢复", "还原"]],
+  ["arbitrary-write", ["arbitrary write", "arbitrary files", "overwrite", "overwrites"], ["任意文件", "覆盖写入", "覆写", "覆盖文件"]],
+  ["bluetooth", ["bluetooth", "ble", "gatt"], ["蓝牙"]],
+  ["pairing", ["pairing", "paired", "unpaired"], ["配对"]],
+  ["mitm", ["mitm", "man in the middle", "eavesdrop", "eavesdropping", "intercept", "interception"], ["中间人", "窃听", "劫持"]],
+  ["denial-of-service", ["denial of service", "dos", "crash", "crashes"], ["拒绝服务", "崩溃"]],
+  ["log", ["log", "logs", "logging", "logcat"], ["日志"]],
+  ["token", ["token", "bearer"], ["令牌"]],
+  ["plaintext-storage", ["plaintext", "plain text", "unencrypted", "sharedpreferences", "shared preferences"], ["明文", "未加密"]],
+  ["keystore", ["keystore", "keymaster"], ["密钥库", "密钥"]],
+  ["biometric", ["biometric", "fingerprint"], ["生物识别", "指纹", "人脸识别"]],
+  ["authentication", ["authentication", "auth", "unlock"], ["认证", "身份验证", "解锁", "登录"]],
+  ["bypass", ["bypass", "bypassing", "bypasses"], ["绕过"]],
+  ["intent", ["intent", "intents"], ["隐式意图", "intent"]],
+  ["broadcast", ["broadcast", "receiver"], ["广播", "接收器"]],
+  ["privilege-escalation", ["privilege escalation", "escalate", "system privilege"], ["提权", "权限提升", "系统权限", "越权"]],
+  ["spoofing", ["spoof", "spoofing", "forged", "forge"], ["伪造", "冒充", "欺骗"]],
+  ["pending-intent", ["pendingintent", "pending intent", "mutable"], ["pendingintent", "pending intent"]],
+  ["uri-grant", ["uri grant", "grant uri", "content uri"], ["uri授权", "临时授权"]],
+  ["tls", ["tls", "ssl", "certificate validation"], ["证书校验", "证书验证"]],
+  ["sql-injection", ["sql", "sqli"], ["sql注入", "sql 注入"]],
+  ["xss", ["xss", "cross site scripting"], ["跨站脚本"]],
+  ["file-access", ["file access", "local file"], ["本地文件", "文件访问"]],
+  ["race-condition", ["race condition", "toctou"], ["竞态", "条件竞争"]],
+  ["buffer-overflow", ["buffer overflow"], ["缓冲区溢出"]],
+  ["use-after-free", ["use after free", "uaf"], ["释放后使用"]],
+  ["code-execution", ["remote code execution", "arbitrary code", "rce"], ["远程代码执行", "任意代码执行", "代码执行"]],
+  ["deserialization", ["deserialization", "deserialize"], ["反序列化"]],
+  ["redirect", ["redirect", "redirection"], ["重定向"]],
+  ["sandbox-escape", ["sandbox escape", "sandbox"], ["沙箱"]],
+  ["kernel", ["kernel", "driver"], ["内核", "驱动"]],
+  ["baseband", ["baseband", "modem"], ["基带"]],
+  ["nfc", ["nfc"], ["近场通信", "nfc"]],
+  ["accessibility", ["accessibility"], ["无障碍"]],
+  ["notification", ["notification", "notifications"], ["通知"]],
+  ["clipboard", ["clipboard"], ["剪贴板"]],
+  ["screenshot", ["screenshot", "screen capture", "flag secure"], ["截屏", "截图", "屏幕录制"]],
+  ["password", ["password"], ["密码"]],
+  ["encryption", ["encryption", "encrypted", "cipher"], ["加密"]],
+  ["debug", ["debug", "debuggable"], ["调试"]],
+  ["root-access", ["rooted", "root access"], ["root权限", "已root"]],
+  // 数据类型（区分同模式不同数据的关键概念）
+  ["contacts", ["contacts", "contact", "address book"], ["联系人", "通讯录"]],
+  ["sms", ["sms", "text message", "text messages"], ["短信"]],
+  ["location", ["location", "gps"], ["位置信息", "定位"]],
+  ["camera", ["camera"], ["相机", "摄像头"]],
+  ["microphone", ["microphone", "audio recording"], ["麦克风", "录音"]],
+  ["call-log", ["call log", "call history"], ["通话记录"]],
+  ["photo", ["photo", "photos", "gallery"], ["相册", "照片"]],
+];
+
+// 数据类型概念子集，冲突封顶用（见 similarityPrepared）
+const DATA_CONCEPTS = ["contacts", "sms", "location", "camera", "microphone", "call-log", "photo"];
+
+function reportText(report) {
+  return [truncate(report.title, MAX_TITLE), truncate(report.summary, MAX_SUMMARY),
     truncate(report.component, MAX_COMPONENT)]
     .filter(Boolean).join(" ")
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
     .toLowerCase();
+}
+
+export function reportConcepts(rawReport = {}) {
+  const text = reportText(asObject(rawReport));
+  const words = new Set(text.split(/[^a-z0-9]+/).filter(Boolean));
+  // 短语匹配用空格规范化文本，避免标点挡住 "man in the middle" 这类
+  const spaced = ` ${text.replace(/[^a-z0-9\u3400-\u9fff]+/g, " ")} `;
+  const concepts = new Set();
+  for (const [id, enTerms, zhTerms] of CONCEPTS) {
+    const hit = enTerms.some(t => t.includes(" ") || t.includes("/")
+      ? (t.includes("/") ? text.includes(t) : spaced.includes(` ${t} `))
+      : words.has(t))
+      || zhTerms.some(t => text.includes(t));
+    if (hit) concepts.add(id);
+  }
+  return concepts;
+}
+
+export function reportTokens(rawReport = {}) {
+  const report = asObject(rawReport);
+  // 先截断再分词，10 万字 title 不该把 token 化拖成 DoS
+  const text = reportText(report);
   const tokens = new Set(text.split(/[^a-z0-9]+/)
     .filter(t => t.length > 2 && !STOPWORDS.has(t)));
   for (const run of text.match(/[\u3400-\u9fff\uf900-\ufaff]+/g) || []) {
@@ -715,26 +821,54 @@ function componentLeaf(report = {}) {
 // 2000 条就是近 200 万次重复 token 化，纯浪费。
 function prepare(report) {
   const r = asObject(report);
-  return { report: r, tokens: reportTokens(r), leaf: componentLeaf(r),
-    cls: classifyComponent(r).class };
+  return { report: r, tokens: reportTokens(r), concepts: reportConcepts(r),
+    leaf: componentLeaf(r), cls: classifyComponent(r).class };
 }
 
 function similarityPrepared(a, b) {
   const shared = [...a.tokens].filter(t => b.tokens.has(t)).sort();
   const union = new Set([...a.tokens, ...b.tokens]).size;
-  let similarity = union ? shared.length / union : 0;
-  const signals = [`token Jaccard ${similarity.toFixed(3)} (${shared.length}/${union} terms)`];
+  const tokenJaccard = union ? shared.length / union : 0;
+  const signals = [`token Jaccard ${tokenJaccard.toFixed(3)} (${shared.length}/${union} terms)`];
+  // 概念路：中英同洞靠它。两边各至少 3 个概念才启用，不然
+  // "蓝牙配对" 这种短标题概念集全重合就直接判 duplicate 太冒进。
+  // 概念比原文粗一层，打 0.9 折；和 token 路取高不叠加，
+  // 同语言改写靠 token，跨语言靠概念，signals 里都写明。
+  const sharedConcepts = [...a.concepts].filter(c => b.concepts.has(c)).sort();
+  const conceptUnion = new Set([...a.concepts, ...b.concepts]).size;
+  let similarity = tokenJaccard;
+  if (a.concepts.size >= 3 && b.concepts.size >= 3 && conceptUnion) {
+    const conceptJaccard = sharedConcepts.length / conceptUnion;
+    signals.push(`concept Jaccard ${conceptJaccard.toFixed(3)} (${sharedConcepts.length}/${conceptUnion} concepts: ${sharedConcepts.join(", ") || "none"})`);
+    if (conceptJaccard * 0.9 > similarity) {
+      similarity = conceptJaccard * 0.9;
+      signals.push("concept match (bilingual keyword map) is the stronger signal");
+    }
+  }
   if (a.leaf && a.leaf === b.leaf) {
     similarity += 0.15; signals.push("same component: +0.15");
   }
   if (a.cls === b.cls && a.cls !== "app-logic") {
     similarity += 0.05; signals.push(`same component class (${a.cls}): +0.05`);
   }
+  // 数据类型冲突封顶：contacts provider 和 sms provider 模板几乎
+  // 一字不差，token/概念相似度都虚高，但那是两个不同的洞。
+  // 两边都明确写了数据类型且完全不重叠时，最高只给
+  // likely-duplicate，留给人确认，不自动判 duplicate。
+  const aData = DATA_CONCEPTS.filter(c => a.concepts.has(c));
+  const bData = DATA_CONCEPTS.filter(c => b.concepts.has(c));
+  if (aData.length && bData.length && !aData.some(c => bData.includes(c)) && similarity > 0.59) {
+    similarity = 0.59;
+    signals.push(`different data type (${aData.join("/")} vs ${bData.join("/")}): capped at likely-duplicate`);
+  }
   similarity = Math.min(1, Math.round(similarity * 1000) / 1000);
   const verdict = similarity >= 0.6 ? "duplicate"
     : similarity >= 0.4 ? "likely-duplicate"
     : similarity >= 0.25 ? "possible-duplicate" : "distinct";
-  return { similarity, verdict, sharedTerms: shared.slice(0, 12), signals };
+  // sharedTerms 里概念在前（跨语言时 token 几乎不重叠，
+  // 只看 token 会以为没依据），concept: 前缀区分来源
+  const sharedTerms = [...sharedConcepts.map(c => `concept:${c}`), ...shared].slice(0, 12);
+  return { similarity, verdict, sharedTerms, signals };
 }
 
 export function reportSimilarity(a = {}, b = {}) {
