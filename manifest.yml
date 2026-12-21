@@ -139,7 +139,7 @@ modules:
         attackVector: { title: "AV override (N/A/L/P)", type: string, required: false }
         attackComplexity: { title: "AC override (L/H)", type: string, required: false }
         privilegesRequired: { title: "PR override (N/L/H)", type: string, required: false }
-        userInteraction: { title: "UI override (N/R)", type: string, required: false }
+        userInteraction: { title: "UI override (3.1: N/R; 4.0: N/P/A)", type: string, required: false }
         scope: { title: "Scope override (U/C)", type: string, required: false }
         confidentiality: { title: "C override (none/low/high)", type: string, required: false }
         integrity: { title: "I override (none/low/high)", type: string, required: false }

@@ -139,4 +139,9 @@ test("manifest: handlers exist and scoring inputs are complete", () => {
       "persistent", "affectedVersions"])
       assert.ok(block.includes(`${field}:`), `${key} missing input ${field}`);
   }
+  // UI override 两版取值不同（3.1: N/R，4.0: N/P/A），manifest 标题
+  // 得跟本地 MCP schema 写的一致，别只写 N/R 把 4.0 调用方带偏
+  assert.ok(manifest.includes(
+    'userInteraction: { title: "UI override (3.1: N/R; 4.0: N/P/A)"'),
+    "manifest UI override title out of sync with CVSS 4.0 values");
 });

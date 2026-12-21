@@ -188,6 +188,21 @@ test("round3: CVSS 4.0 derivation, version selection, strict parsing", () => {
     /missing/);
   assert.throws(() => exportCvss({ cvssVersion: "4.0", attackRequirements: "X" }),
     /invalid attackRequirements/);
+  // 带 4.0 vector 进 score：4.0 槽按 vector 算，3.1 槽按字段推导。
+  // 以前 4.0 分数塞进 cvss 槽，Jira 草稿硬标 "CVSS 3.1:" 标错版本。
+  const v40 = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N";
+  const sv = scoreVuln({ ...silent, vector: v40 });
+  assert.equal(sv.cvss.version, "3.1");
+  assert.match(sv.cvss.vector, /^CVSS:3\.1\//);
+  assert.equal(sv.cvss40.version, "4.0");
+  assert.equal(sv.cvss40.vector, v40);
+  assert.equal(sv.cvss40.baseScore, 9.3);
+  const draft = generateJiraIssue({ title: "x", ...silent, vector: v40 });
+  assert.ok(draft.description.includes(`CVSS 4.0 (CVSS-B): 9.3 Critical (${v40})`));
+  assert.ok(!draft.description.includes(`CVSS 3.1: 9.3 Critical (${v40})`));
+  // UI override 两版互译：4.0 的 A 进 score 不该在 3.1 槽抛错，反之亦然
+  assert.match(scoreVuln({ ...silent, userInteraction: "A" }).cvss.vector, /UI:R/);
+  assert.match(scoreVuln({ ...silent, userInteraction: "R" }).cvss40.vector, /UI:P/);
 });
 
 test("round3: local MCP survives null/oversized lines, parses string args", () => {

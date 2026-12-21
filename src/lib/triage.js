@@ -576,15 +576,25 @@ export function scoreVuln(rawInput = {}) {
   const sev = score >= 85 ? "Critical" : score >= 65 ? "High" : score >= 40 ? "Medium" : score >= 20 ? "Low" : "Informational";
   const slaDays = { Critical: 7, High: 30, Medium: 90, Low: 180, Informational: 365 }[sev];
   const bountyBandUSD = { Critical: "3800-12000", High: "450-3800", Medium: "90-450", Low: "7-30", Informational: "0" }[sev]; // 只是量级参考，各厂商表差很多
-  const cvss = exportCvss(input);
-  // 4.0 跟 3.1 并排给，省得调用方再调一次。input 里带的是 3.1 vector
-  // 时不能拿去算 4.0，剥掉 vector 按字段推导。
+  // 3.1 跟 4.0 并排给，省得调用方再调一次。两个槽位版本写死：
+  // cvss 永远 3.1、cvss40 永远 4.0。以前 cvss 直接吃 input，带
+  // CVSS:4.0 vector（或 cvssVersion:"4.0"）时 cvss 槽装的其实是
+  // 4.0，Jira 草稿还硬标 "CVSS 3.1:"，分数对、版本标错。vector
+  // 只喂给同版本那个槽，另一槽剥掉 vector 按 triage 字段推导。
+  const vector = input.vector ? String(input.vector).trim() : "";
+  if (vector && !vector.startsWith("CVSS:3.1/") && !vector.startsWith("CVSS:4.0/"))
+    throw new Error("vector must start with CVSS:3.1/ or CVSS:4.0/");
+  const for31 = { ...input, cvssVersion: "3.1" };
+  if (vector && !vector.startsWith("CVSS:3.1/")) delete for31.vector;
   const for40 = { ...input, cvssVersion: "4.0" };
-  if (input.vector && !String(input.vector).trim().startsWith("CVSS:4.0/")) delete for40.vector;
-  // UI 取值两版不一样（3.1 是 R，4.0 是 P/A），并排算时翻译一下别抛错
-  if (String(for40.userInteraction || "").trim().toUpperCase() === "R") for40.userInteraction = "P";
+  if (vector && !vector.startsWith("CVSS:4.0/")) delete for40.vector;
+  // UI 取值两版不一样（3.1 是 N/R，4.0 是 N/P/A），并排算时互译别抛错
+  const ui = String(input.userInteraction || "").trim().toUpperCase();
+  if (ui === "P" || ui === "A") for31.userInteraction = "R";
+  if (ui === "R") for40.userInteraction = "P";
   return { score, severity: sev, slaDays, bountyBandUSD, reasons, warnings,
-    componentClass: classifyComponent(input).class, cvss, cvss40: exportCvss(for40) };
+    componentClass: classifyComponent(input).class,
+    cvss: exportCvss(for31), cvss40: exportCvss(for40) };
 }
 
 const REMEDIATION = {
@@ -639,8 +649,9 @@ export function generateJiraIssue(rawInput = {}) {
     MAX_TITLE);
   const description = [
     `Severity: ${s.severity} (${s.score}/100), SLA ${s.slaDays} days, indicative bounty band $${s.bountyBandUSD}`,
-    `CVSS 3.1: ${s.cvss.baseScore.toFixed(1)} ${s.cvss.baseSeverity} (${s.cvss.vector})`,
-    `CVSS 4.0 (${s.cvss40.nomenclature}): ${s.cvss40.baseScore.toFixed(1)} ${s.cvss40.baseSeverity} (${s.cvss40.vector})`,
+    // 版本标注从结果里取，别硬写：硬写就是上次 4.0 分数被标成 3.1 的来源
+    `CVSS ${s.cvss.version}: ${s.cvss.baseScore.toFixed(1)} ${s.cvss.baseSeverity} (${s.cvss.vector})`,
+    `CVSS ${s.cvss40.version} (${s.cvss40.nomenclature}): ${s.cvss40.baseScore.toFixed(1)} ${s.cvss40.baseSeverity} (${s.cvss40.vector})`,
     `Component class: ${s.componentClass}`,
     "", "## Summary", safeSummary,
     "", "## Scoring rationale", ...s.reasons.map(x => `- ${x}`),
