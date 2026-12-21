@@ -1,19 +1,22 @@
 # VulnTriage MCP for Jira
 
 [![test](https://github.com/nocoe-ohayo/vulntriage-mcp/actions/workflows/test.yml/badge.svg)](https://github.com/nocoe-ohayo/vulntriage-mcp/actions/workflows/test.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-**Codegeist 2026** · Category: Apps for Software Teams · Bonus: Best app with Atlassian MCP
+hi, i'm nocoe. i poke at android security, and honestly the annoying part
+isn't finding bugs, it's triage: the same issue reported three times (once
+in chinese, once in english, once by a scanner), everyone arguing about
+severity, and then someone still has to write the jira ticket.
 
-Android security teams drown in reports: every HackerOne submission, scanner
-finding and researcher email needs severity, SLA, owner and a Jira ticket.
-VulnTriage turns that judgment into **deterministic MCP tools** any Rovo
-agent (or third-party MCP client) can call — same input, same score, with
-the rationale spelled out. No LLM guessing, no black box.
+so i built this for codegeist 2026 (apps for software teams, going for the
+atlassian mcp bonus). it's 7 mcp tools a rovo agent can call to score a
+report, check if it's a duplicate, work out the cvss, and draft the jira
+issue. the scoring is plain rules i wrote, not an llm, so the same report
+always gets the same score and it shows which factors pushed it up or down.
+if you disagree with a score you can at least see exactly why it landed there.
 
 ![VulnTriage demo: five synthetic reports scored, ranked, deduplicated, Jira draft generated](docs/demo.png)
 
-Demo video: https://youtu.be/f6VIFpMoMG4
+demo video: https://youtu.be/8OhWtxxqnZ0
 
 ## Tools (Forge `rovo:mcp` module)
 
@@ -72,7 +75,7 @@ concept map they scored 0.00–0.29 (`distinct`). The set is synthetic and
 authored in-repo — a regression benchmark, not a held-out estimate; see
 the eval doc for the false positives and limitations.
 
-## Try it in 30 seconds (no Atlassian account)
+## try it locally (no atlassian account needed)
 
 Requires **Node.js ≥ 20** (declared in `package.json` `engines`).
 
@@ -152,6 +155,21 @@ the 7-tool build. Forge assigns its own deployment version on every
 number than the repo until `package.json` is bumped to match; the tool
 surface in `manifest.yml` is the source of truth either way.
 
+## rough edges, honestly
+
+- the dedupe numbers above are on 40 pairs i labelled myself. it's a
+  regression check, not proof it works on your reports.
+- chinese/english duplicate matching leans on a concept map i wrote by
+  hand, so wording i didn't think of will slip through.
+- the bounty band is a rough guess to help prioritise, not any program's
+  actual payout table. don't quote it to a researcher.
+- the local mcp server can only draft jira issues, it can't create them.
+  creating needs the forge version.
+- forge manifest inputs are trimmed down on purpose: more than 10 inputs
+  on an action gets rejected, and rovo studio silently hides tools whose
+  inputs have no descriptions. learned that the hard way, see the commit
+  history.
+
 ## Architecture
 
 ```
@@ -173,10 +191,10 @@ Privacy: no personal data is collected, stored, or sent anywhere — see
 [PRIVACY.md](PRIVACY.md). Terms: [TERMS.md](TERMS.md). Code: MIT,
 see [LICENSE](LICENSE).
 
-## nocoe's Android security toolbox
+## other stuff i've made
 
-- [MetaXray](https://github.com/nocoe-ohayo/metaxray) — zero-upload image metadata audit/scrub in the browser, re-audit 100→0
-- [cn-sdk-atlas](https://github.com/nocoe-ohayo/cn-sdk-atlas) — Chinese Android SDK fingerprint database + detector CLI, 63 SDKs
-- [APKHawk](https://github.com/nocoe-ohayo/apkhawk) — zero-dependency APK security scanner CLI, 34 rules, SARIF output
-- [android-vuln-hunter-skills](https://github.com/nocoe-ohayo/android-vuln-hunter-skills) — 16 agent skills that audit APKs like an Android security researcher
-- **VulnTriage MCP** (this repo) — deterministic vuln triage MCP tools: scoring / CVSS / dedupe / Jira drafts
+- [metaxray](https://github.com/nocoe-ohayo/metaxray) — check/scrub image metadata in the browser, nothing uploaded
+- [cn-sdk-atlas](https://github.com/nocoe-ohayo/cn-sdk-atlas) — fingerprints for chinese android sdks, 63 of them so far
+- [apkhawk](https://github.com/nocoe-ohayo/apkhawk) — apk scanner cli, 34 rules, sarif output
+- [android-vuln-hunter-skills](https://github.com/nocoe-ohayo/android-vuln-hunter-skills) — 16 agent skills for auditing apks
+- vulntriage-mcp — this one

@@ -2,7 +2,7 @@
   "dependencies": {
     "@forge/api": "^8.6.1"
   },
-  "description": "VulnTriage MCP for Jira — Android vulnerability triage tools for Rovo/MCP agents (Codegeist 2026)",
+  "description": "vuln triage tools for rovo agents (forge mcp), my codegeist entry",
   "engines": {
     "node": ">=20"
   },
