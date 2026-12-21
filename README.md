@@ -146,7 +146,7 @@ VulnTriage MCP**, and ask: *"Score this report: exported ContactsProvider,
 no permission guard, high impact, functional exploit."*
 
 Version note: `package.json` (and the local MCP server's reported
-version) tracks the deployed Forge app version — currently **3.0.0**,
+version) tracks the deployed Forge app version — currently **3.1.0**,
 the 7-tool build. Forge assigns its own deployment version on every
 `forge deploy`, so after a redeploy the Forge console may show a newer
 number than the repo until `package.json` is bumped to match; the tool

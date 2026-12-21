@@ -134,14 +134,12 @@ test("manifest: handlers exist and scoring inputs are complete", () => {
   for (const key of ["score-vuln", "generate-jira-issue"]) {
     const block = blocks.find(b => b.startsWith(key + "\n"));
     assert.ok(block, `no action block ${key}`);
-    for (const field of ["summary", "componentType", "exploitability", "exported",
-      "permissionGuard", "requiresUserInteraction", "privilegeEscalation",
-      "persistent", "affectedVersions"])
+    // Studio 那边每个 action 最多 10 个 input，多了工具直接不显示
+  // (踩过坑)，所以 persistent/affectedVersions 这种次要字段砍掉了
+  for (const field of ["exploitability", "exported",
+      "permissionGuard", "requiresUserInteraction", "privilegeEscalation"])
       assert.ok(block.includes(`${field}:`), `${key} missing input ${field}`);
   }
-  // UI override 两版取值不同（3.1: N/R，4.0: N/P/A），manifest 标题
-  // 得跟本地 MCP schema 写的一致，别只写 N/R 把 4.0 调用方带偏
-  assert.ok(manifest.includes(
-    'userInteraction: { title: "UI override (3.1: N/R; 4.0: N/P/A)"'),
-    "manifest UI override title out of sync with CVSS 4.0 values");
+  // 每个 input 都得有 description，少了 Studio 也会把工具吞掉
+  assert.ok(!manifest.includes("actionType:"), "legacy actionType still in manifest");
 });

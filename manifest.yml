@@ -14,117 +14,109 @@ modules:
     - key: score-vuln
       name: Score Android vulnerability
       function: scoreVulnFn
-      actionType: GET
       actionVerb: GET
       description: >
         Score an Android vulnerability report 0-100 with severity, SLA and
         rationale from impact, exploitability, exported/permission state, user
         interaction and privilege escalation.
       inputs:
-        title: { title: Title, type: string, required: true }
-        summary: { title: Summary, type: string, required: false }
-        component: { title: Component, type: string, required: false }
-        componentType: { title: Component type, type: string, required: false }
+        title: { title: Title, type: string, required: true, description: "Title of the vulnerability report" }
+        summary: { title: Summary, type: string, required: false, description: "Short summary of the finding" }
+        component: { title: Component, type: string, required: false, description: "Android component name, e.g. com.example.InstallService" }
+        componentType: { title: Component type, type: string, required: false, description: "Component type: activity, service, receiver or provider" }
         impact:
           {
             title: Impact (none/low/medium/high/critical),
             type: string,
-            required: false
+            required: false,
+            description: "See title for allowed values"
           }
         exploitability:
           {
             title: Exploitability (theoretical/poc/functional/weaponized),
             type: string,
-            required: false
+            required: false,
+            description: "See title for allowed values"
           }
-        exported: { title: Exported component, type: boolean, required: false }
-        permissionGuard: { title: Permission guarded, type: boolean, required: false }
-        requiresUserInteraction: { title: Requires user interaction, type: boolean, required: false }
-        privilegeEscalation: { title: Privilege escalation, type: boolean, required: false }
-        persistent: { title: Persistent effect, type: boolean, required: false }
-        affectedVersions: { title: Affected version count, type: number, required: false }
+        exported: { title: Exported component, type: boolean, required: false, description: "Whether the component is exported to other apps" }
+        permissionGuard: { title: Permission guarded, type: boolean, required: false, description: "Whether a permission guards the component" }
+        requiresUserInteraction: { title: Requires user interaction, type: boolean, required: false, description: "Whether exploitation needs user interaction" }
+        privilegeEscalation: { title: Privilege escalation, type: boolean, required: false, description: "Whether scope changes / privilege escalation occurs" }
     - key: classify-component
       name: Classify Android component
       function: classifyFn
-      actionType: GET
       actionVerb: GET
       description: Classify an Android component into its attack-surface class.
       inputs:
-        component: { title: Component name, type: string, required: true }
-        componentType: { title: Component type, type: string, required: false }
+        component: { title: Component name, type: string, required: true, description: "Android component name, e.g. com.example.InstallService" }
+        componentType: { title: Component type, type: string, required: false, description: "Component type: activity, service, receiver or provider" }
     - key: suggest-remediation
       name: Suggest remediation
       function: remediationFn
-      actionType: GET
       actionVerb: GET
       description: Remediation and verification steps for the component class.
       inputs:
-        component: { title: Component name, type: string, required: true }
-        componentType: { title: Component type, type: string, required: false }
+        component: { title: Component name, type: string, required: true, description: "Android component name, e.g. com.example.InstallService" }
+        componentType: { title: Component type, type: string, required: false, description: "Component type: activity, service, receiver or provider" }
         impact:
           {
             title: Impact (none/low/medium/high/critical),
             type: string,
-            required: false
+            required: false,
+            description: "See title for allowed values"
           }
         exploitability:
           {
             title: Exploitability (theoretical/poc/functional/weaponized),
             type: string,
-            required: false
+            required: false,
+            description: "See title for allowed values"
           }
-        exported: { title: Exported component, type: boolean, required: false }
-        permissionGuard: { title: Permission guarded, type: boolean, required: false }
-        requiresUserInteraction: { title: Requires user interaction, type: boolean, required: false }
-        privilegeEscalation: { title: Privilege escalation, type: boolean, required: false }
-        persistent: { title: Persistent effect, type: boolean, required: false }
-        affectedVersions: { title: Affected version count, type: number, required: false }
+        exported: { title: Exported component, type: boolean, required: false, description: "Whether the component is exported to other apps" }
+        permissionGuard: { title: Permission guarded, type: boolean, required: false, description: "Whether a permission guards the component" }
+        requiresUserInteraction: { title: Requires user interaction, type: boolean, required: false, description: "Whether exploitation needs user interaction" }
+        privilegeEscalation: { title: Privilege escalation, type: boolean, required: false, description: "Whether scope changes / privilege escalation occurs" }
+        persistent: { title: Persistent effect, type: boolean, required: false, description: "Whether the effect persists across reboots" }
     - key: generate-jira-issue
       name: Generate Jira issue draft
       function: jiraFn
-      actionType: CREATE
       actionVerb: CREATE
       description: >
         Build a ready-to-file Jira Bug (summary, description, priority, labels).
         Only creates the issue when create=true and projectKey given.
       inputs:
-        title: { title: Title, type: string, required: true }
-        summary: { title: Summary, type: string, required: false }
-        component: { title: Component, type: string, required: false }
-        componentType: { title: Component type, type: string, required: false }
+        title: { title: Title, type: string, required: true, description: "Title of the vulnerability report" }
+        component: { title: Component, type: string, required: false, description: "Android component name, e.g. com.example.InstallService" }
         impact:
           {
             title: Impact (none/low/medium/high/critical),
             type: string,
-            required: false
+            required: false,
+            description: "See title for allowed values"
           }
         exploitability:
           {
             title: Exploitability (theoretical/poc/functional/weaponized),
             type: string,
-            required: false
+            required: false,
+            description: "See title for allowed values"
           }
-        exported: { title: Exported component, type: boolean, required: false }
-        permissionGuard: { title: Permission guarded, type: boolean, required: false }
-        requiresUserInteraction: { title: Requires user interaction, type: boolean, required: false }
-        privilegeEscalation: { title: Privilege escalation, type: boolean, required: false }
-        persistent: { title: Persistent effect, type: boolean, required: false }
-        affectedVersions: { title: Affected version count, type: number, required: false }
-        issuetype: { title: Jira issue type (default Bug), type: string, required: false }
-        projectKey: { title: Jira project key, type: string, required: false }
-        create: { title: Create issue now, type: boolean, required: false }
+        exported: { title: Exported component, type: boolean, required: false, description: "Whether the component is exported to other apps" }
+        permissionGuard: { title: Permission guarded, type: boolean, required: false, description: "Whether a permission guards the component" }
+        requiresUserInteraction: { title: Requires user interaction, type: boolean, required: false, description: "Whether exploitation needs user interaction" }
+        privilegeEscalation: { title: Privilege escalation, type: boolean, required: false, description: "Whether scope changes / privilege escalation occurs" }
+        projectKey: { title: Jira project key, type: string, required: false, description: "Jira project key, e.g. SEC" }
+        create: { title: Create issue now, type: boolean, required: false, description: "Create the Jira issue now instead of only drafting it" }
     - key: triage-batch
       name: Triage report batch
       function: batchFn
-      actionType: GET
       actionVerb: GET
       description: Score and rank a batch of vulnerability reports into a queue, flagging likely duplicates.
       inputs:
-        reports: { title: Reports JSON array as string, type: string, required: true }
+        reports: { title: Reports JSON array as string, type: string, required: true, description: "JSON array of reports as a string" }
     - key: export-cvss
       name: Export CVSS 3.1/4.0 vector
       function: cvssFn
-      actionType: GET
       actionVerb: GET
       description: >
         Export a CVSS 3.1 or 4.0 vector and base score (cvssVersion,
@@ -132,43 +124,29 @@ modules:
         fields and each metric is derived with a stated rationale.
         Metrics can be overridden explicitly.
       inputs:
-        cvssVersion: { title: CVSS version (3.1 or 4.0, default 3.1), type: string, required: false }
-        vector: { title: CVSS 3.1/4.0 vector (optional), type: string, required: false }
-        component: { title: Component, type: string, required: false }
-        componentType: { title: Component type, type: string, required: false }
-        impact: { title: Impact (none/low/medium/high/critical), type: string, required: false }
-        exploitability: { title: Exploitability (theoretical/poc/functional/weaponized), type: string, required: false }
-        exported: { title: Exported component, type: boolean, required: false }
-        permissionGuard: { title: Permission guarded, type: boolean, required: false }
-        requiresUserInteraction: { title: Requires user interaction, type: boolean, required: false }
-        privilegeEscalation: { title: Privilege escalation, type: boolean, required: false }
-        attackVector: { title: "AV override (N/A/L/P)", type: string, required: false }
-        attackComplexity: { title: "AC override (L/H)", type: string, required: false }
-        privilegesRequired: { title: "PR override (N/L/H)", type: string, required: false }
-        userInteraction: { title: "UI override (3.1: N/R; 4.0: N/P/A)", type: string, required: false }
-        scope: { title: "Scope override (U/C)", type: string, required: false }
-        confidentiality: { title: "C override (none/low/high)", type: string, required: false }
-        integrity: { title: "I override (none/low/high)", type: string, required: false }
-        availability: { title: "A/VA override (none/low/high)", type: string, required: false }
-        attackRequirements: { title: "AT override, CVSS 4.0 (N/P)", type: string, required: false }
-        exploitMaturity: { title: "E override, CVSS 4.0 (A/P/U/X)", type: string, required: false }
-        subsequentConfidentiality: { title: "SC override, CVSS 4.0 (none/low/high)", type: string, required: false }
-        subsequentIntegrity: { title: "SI override, CVSS 4.0 (none/low/high)", type: string, required: false }
-        subsequentAvailability: { title: "SA override, CVSS 4.0 (none/low/high)", type: string, required: false }
+        cvssVersion: { title: CVSS version (3.1 or 4.0, default 3.1), type: string, required: false, description: "CVSS version: 3.1 or 4.0, default 3.1" }
+        vector: { title: CVSS 3.1/4.0 vector (optional), type: string, required: false, description: "Full CVSS vector to score as-is" }
+        impact: { title: Impact (none/low/medium/high/critical), type: string, required: false, description: "Impact level: none, low, medium, high or critical" }
+        exploitability: { title: Exploitability (theoretical/poc/functional/weaponized), type: string, required: false, description: "Exploitability: theoretical, poc, functional or weaponized" }
+        exported: { title: Exported component, type: boolean, required: false, description: "Whether the component is exported to other apps" }
+        privilegeEscalation: { title: Privilege escalation, type: boolean, required: false, description: "Whether scope changes / privilege escalation occurs" }
+        scope: { title: "Scope override (U/C)", type: string, required: false, description: "Scope override: U or C" }
+        confidentiality: { title: "C override (none/low/high)", type: string, required: false, description: "Confidentiality impact: none, low or high" }
+        integrity: { title: "I override (none/low/high)", type: string, required: false, description: "Integrity impact: none, low or high" }
+        availability: { title: "A/VA override (none/low/high)", type: string, required: false, description: "Availability impact: none, low or high" }
     - key: find-duplicates
       name: Find duplicate reports
       function: duplicatesFn
-      actionType: GET
       actionVerb: GET
       description: >
         Find duplicates of a report among candidates (or pairs in a batch)
         by explainable token similarity plus a bilingual Chinese/English
         concept map, so the same bug filed in either language matches.
       inputs:
-        report: { title: Report JSON object as string, type: string, required: false }
-        candidates: { title: Candidates JSON array as string, type: string, required: false }
-        reports: { title: Reports JSON array as string (pair mode), type: string, required: false }
-        threshold: { title: Similarity threshold 0-1, type: number, required: false }
+        report: { title: Report JSON object as string, type: string, required: false, description: "JSON object of one report as a string" }
+        candidates: { title: Candidates JSON array as string, type: string, required: false, description: "JSON array of candidate reports as a string" }
+        reports: { title: Reports JSON array as string (pair mode), type: string, required: false, description: "JSON array of reports as a string" }
+        threshold: { title: Similarity threshold 0-1, type: number, required: false, description: "Similarity threshold between 0 and 1" }
   function:
     - key: scoreVulnFn
       handler: index.scoreVulnAction
