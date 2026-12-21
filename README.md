@@ -1,5 +1,8 @@
 # VulnTriage MCP for Jira
 
+[![test](https://github.com/nocoe-ohayo/vulntriage-mcp/actions/workflows/test.yml/badge.svg)](https://github.com/nocoe-ohayo/vulntriage-mcp/actions/workflows/test.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 **Codegeist 2026** · Category: Apps for Software Teams · Bonus: Best app with Atlassian MCP
 
 Android security teams drown in reports: every HackerOne submission, scanner
@@ -41,10 +44,16 @@ reworded contacts-provider report matches the original at 0.73.
 ## Try it in 30 seconds (no Atlassian account)
 
 ```bash
-npm test        # 26 unit tests (incl. CVSS reference vectors + MCP smoke test)
+npm test        # 34 unit tests (incl. CVSS reference vectors, handler tests, MCP smoke test)
 npm run demo    # scores 5 synthetic reports with CVSS, duplicate check, ranked queue + Jira draft
 npm run mcp:local   # stdio MCP server; point any MCP client at it
 ```
+
+Naming note: the Forge/Rovo tools use hyphens (`score-vuln`,
+`generate-jira-issue`, …) because that's the Forge action-key style; the
+local stdio MCP server exposes the same seven tools with underscores
+(`score_vuln`, `generate_jira_issue`, …), the usual MCP convention. Same
+functions underneath, just spelled for their platform.
 
 ## Deploy to an Atlassian site
 
@@ -65,17 +74,29 @@ Then in Jira: **Ask Rovo → Create agent → Add tools → Connected apps →
 VulnTriage MCP**, and ask: *"Score this report: exported ContactsProvider,
 no permission guard, high impact, functional exploit."*
 
+Version note: `package.json` (and the local MCP server's reported
+version) tracks the deployed Forge app version — currently **2.1.0**,
+the 7-tool build. Forge assigns its own deployment version on every
+`forge deploy`, so after a redeploy the Forge console may show a newer
+number than the repo until `package.json` is bumped to match; the tool
+surface in `manifest.yml` is the source of truth either way.
+
 ## Architecture
 
 ```
 manifest.yml        rovo:mcp module + 7 actions, read/write jira-work scopes
-src/index.js        Forge handlers (thin); Jira create only on explicit request
+src/index.js        Forge entry; wires the real Jira create call into handlers
+src/handlers.js     Handler logic (JSON-string fallbacks, draft-vs-create gate)
 src/lib/triage.js   Pure scoring/CVSS/duplicate/remediation core (no I/O)
 src/mcp-local.js    Stdio MCP server serving the same tools locally
 demo/               Synthetic reports + demo runner
-test/               node:test unit tests
+test/               node:test unit tests (core + handlers + manifest consistency)
 ```
 
 Safety: scoring tools are read-only (`actionType: GET`); the single write
 path requires explicit `create=true` and runs `api.asUser()`, so it can
 never file issues the invoking user couldn't.
+
+Privacy: no personal data is collected, stored, or sent anywhere — see
+[PRIVACY.md](PRIVACY.md). Terms: [TERMS.md](TERMS.md). Code: MIT,
+see [LICENSE](LICENSE).

@@ -16,7 +16,7 @@ const rl = readline.createInterface({ input: process.stdin });
 rl.on("line", (line) => {
   let msg; try { msg = JSON.parse(line); } catch { return; }
   const reply = (result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id ?? null, result }) + "\n");
-  if (msg.method === "initialize") return reply({ protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "vulntriage-mcp", version: "1.1.0" } });
+  if (msg.method === "initialize") return reply({ protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "vulntriage-mcp", version: "2.1.0" } });
   if (msg.method === "tools/list") return reply({ tools: Object.entries(TOOLS).map(([name, t]) => ({ name, description: t.description, inputSchema: { type: "object" } })) });
   if (msg.method === "tools/call") {
     const t = TOOLS[msg.params?.name];

@@ -21,7 +21,9 @@ modules:
         interaction and privilege escalation.
       inputs:
         title: { title: Title, type: string, required: true }
+        summary: { title: Summary, type: string, required: false }
         component: { title: Component, type: string, required: false }
+        componentType: { title: Component type, type: string, required: false }
         impact:
           {
             title: Impact (none/low/medium/high/critical),
@@ -38,6 +40,8 @@ modules:
         permissionGuard: { title: Permission guarded, type: boolean, required: false }
         requiresUserInteraction: { title: Requires user interaction, type: boolean, required: false }
         privilegeEscalation: { title: Privilege escalation, type: boolean, required: false }
+        persistent: { title: Persistent effect, type: boolean, required: false }
+        affectedVersions: { title: Affected version count, type: number, required: false }
     - key: classify-component
       name: Classify Android component
       function: classifyFn
@@ -53,7 +57,25 @@ modules:
       description: Remediation and verification steps for the component class.
       inputs:
         component: { title: Component name, type: string, required: true }
-        impact: { title: Impact, type: string, required: false }
+        componentType: { title: Component type, type: string, required: false }
+        impact:
+          {
+            title: Impact (none/low/medium/high/critical),
+            type: string,
+            required: false
+          }
+        exploitability:
+          {
+            title: Exploitability (theoretical/poc/functional/weaponized),
+            type: string,
+            required: false
+          }
+        exported: { title: Exported component, type: boolean, required: false }
+        permissionGuard: { title: Permission guarded, type: boolean, required: false }
+        requiresUserInteraction: { title: Requires user interaction, type: boolean, required: false }
+        privilegeEscalation: { title: Privilege escalation, type: boolean, required: false }
+        persistent: { title: Persistent effect, type: boolean, required: false }
+        affectedVersions: { title: Affected version count, type: number, required: false }
     - key: generate-jira-issue
       name: Generate Jira issue draft
       function: jiraFn
@@ -65,7 +87,25 @@ modules:
         title: { title: Title, type: string, required: true }
         summary: { title: Summary, type: string, required: false }
         component: { title: Component, type: string, required: false }
-        impact: { title: Impact, type: string, required: false }
+        componentType: { title: Component type, type: string, required: false }
+        impact:
+          {
+            title: Impact (none/low/medium/high/critical),
+            type: string,
+            required: false
+          }
+        exploitability:
+          {
+            title: Exploitability (theoretical/poc/functional/weaponized),
+            type: string,
+            required: false
+          }
+        exported: { title: Exported component, type: boolean, required: false }
+        permissionGuard: { title: Permission guarded, type: boolean, required: false }
+        requiresUserInteraction: { title: Requires user interaction, type: boolean, required: false }
+        privilegeEscalation: { title: Privilege escalation, type: boolean, required: false }
+        persistent: { title: Persistent effect, type: boolean, required: false }
+        affectedVersions: { title: Affected version count, type: number, required: false }
         projectKey: { title: Jira project key, type: string, required: false }
         create: { title: Create issue now, type: boolean, required: false }
     - key: triage-batch
@@ -86,6 +126,7 @@ modules:
       inputs:
         vector: { title: CVSS 3.1 vector (optional), type: string, required: false }
         component: { title: Component, type: string, required: false }
+        componentType: { title: Component type, type: string, required: false }
         impact: { title: Impact (none/low/medium/high/critical), type: string, required: false }
         exploitability: { title: Exploitability (theoretical/poc/functional/weaponized), type: string, required: false }
         exported: { title: Exported component, type: boolean, required: false }
