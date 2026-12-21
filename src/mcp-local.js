@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 // 本地 stdio 版 MCP，没有 Atlassian 站点也能试。
 // 工具列表跟 manifest 里那 7 个保持一致，加工具记得两边都加。
-import readline from "node:readline";
 import { scoreVuln, classifyComponent, suggestRemediation, generateJiraIssue, triageBatch, exportCvss, findDuplicates } from "./lib/triage.js";
 
 // inputSchema 以前是空 object，客户端根本不知道该传什么。
@@ -30,34 +29,62 @@ const TOOLS = {
   classify_component: { fn: classifyComponent, description: "Classify Android component attack surface",
     inputSchema: schema({ component: reportProps.component, componentType: reportProps.componentType }, ["component"]) },
   suggest_remediation: { fn: suggestRemediation, description: "Remediation + verification steps", inputSchema: reportSchema },
-  generate_jira_issue: { fn: generateJiraIssue, description: "Draft a Jira Bug from a vuln report", inputSchema: reportSchema },
+  generate_jira_issue: { fn: generateJiraIssue, description: "Draft a Jira issue from a vuln report (draft only locally; create:true is ignored)",
+    inputSchema: schema({ ...reportProps, issuetype: str("Jira issue type, default Bug") }) },
   triage_batch: { fn: triageBatch, description: "Score and rank a batch of reports, flagging likely duplicates",
-    inputSchema: schema({ reports: { type: "array", maxItems: 100,
-      items: { type: "object", properties: reportProps } } }, ["reports"]) },
-  export_cvss: { fn: exportCvss, description: "Export CVSS 3.1 vector + base score (derive from triage fields or score a supplied vector)",
+    inputSchema: schema({ reports: { anyOf: [
+      { type: "array", maxItems: 100, items: { type: "object", properties: reportProps } },
+      { type: "string", description: "JSON array as string (same as Forge action)" }] } }, ["reports"]) },
+  export_cvss: { fn: exportCvss, description: "Export CVSS 3.1 or 4.0 vector + base score (derive from triage fields or score a supplied vector)",
     inputSchema: schema({ ...reportProps,
-      vector: str("CVSS 3.1 vector to score as-is"),
+      cvssVersion: { type: "string", enum: ["3.1", "4.0"], description: "Default 3.1; a supplied vector auto-detects" },
+      vector: str("CVSS 3.1/4.0 vector to score as-is"),
       attackVector: { type: "string", enum: ["N", "A", "L", "P"] },
       attackComplexity: { type: "string", enum: ["L", "H"] },
       privilegesRequired: { type: "string", enum: ["N", "L", "H"] },
-      userInteraction: { type: "string", enum: ["N", "R"] },
+      userInteraction: { type: "string", enum: ["N", "R", "P", "A"], description: "3.1: N/R; 4.0: N/P/A" },
+      attackRequirements: { type: "string", enum: ["N", "P"], description: "CVSS 4.0 AT" },
+      exploitMaturity: { type: "string", enum: ["A", "P", "U", "X"], description: "CVSS 4.0 E (threat)" },
       scope: { type: "string", enum: ["U", "C"] },
       confidentiality: { type: "string", enum: ["none", "low", "high"] },
       integrity: { type: "string", enum: ["none", "low", "high"] },
-      availability: { type: "string", enum: ["none", "low", "high"] } }) },
+      availability: { type: "string", enum: ["none", "low", "high"] },
+      subsequentConfidentiality: { type: "string", enum: ["none", "low", "high"], description: "CVSS 4.0 SC" },
+      subsequentIntegrity: { type: "string", enum: ["none", "low", "high"], description: "CVSS 4.0 SI" },
+      subsequentAvailability: { type: "string", enum: ["none", "low", "high"], description: "CVSS 4.0 SA" } }) },
   find_duplicates: { fn: findDuplicates, description: "Find duplicate reports by explainable token similarity",
     inputSchema: schema({
-      report: { type: "object", properties: reportProps },
-      candidates: { type: "array", maxItems: 100, items: { type: "object", properties: reportProps } },
-      reports: { type: "array", maxItems: 100, items: { type: "object", properties: reportProps } },
+      report: { anyOf: [{ type: "object", properties: reportProps },
+        { type: "string", description: "JSON object as string (same as Forge action)" }] },
+      candidates: { anyOf: [{ type: "array", maxItems: 100, items: { type: "object", properties: reportProps } },
+        { type: "string", description: "JSON array as string" }] },
+      reports: { anyOf: [{ type: "array", maxItems: 100, items: { type: "object", properties: reportProps } },
+        { type: "string", description: "JSON array as string" }] },
       threshold: { type: "number", minimum: 0, maximum: 1, description: "Similarity threshold, default 0.25" } }) },
 };
-const rl = readline.createInterface({ input: process.stdin });
-rl.on("line", (line) => {
+// 字符串形式的 reports/candidates/report 跟 Forge handler 一样兜底解析，
+// 以前本地版不解析，同一工具两端行为不一致，传字符串静默返回空批。
+function normalizeArgs(name, args) {
+  const a = { ...args };
+  const parse = (key, fallback) => {
+    if (typeof a[key] === "string") { try { a[key] = JSON.parse(a[key]); } catch { a[key] = fallback; } }
+  };
+  if (name === "triage_batch") parse("reports", []);
+  if (name === "find_duplicates") { parse("report", {}); parse("candidates", []); parse("reports", []); }
+  return a;
+}
+
+function handleLine(line) {
+  if (!line.trim()) return;
   let msg; try { msg = JSON.parse(line); } catch { return; }
-  const reply = (result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id ?? null, result }) + "\n");
+  const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\n");
+  // JSON null / 数字 / 字符串以前直接 msg.method 抛错把进程带崩
+  if (!msg || typeof msg !== "object" || Array.isArray(msg))
+    return send({ jsonrpc: "2.0", id: null,
+      error: { code: -32600, message: "invalid request: expected a JSON-RPC object" } });
+  const reply = (result) => send({ jsonrpc: "2.0", id: msg.id ?? null, result });
   const replyError = (code, message) =>
-    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id ?? null, error: { code, message } }) + "\n");
+    send({ jsonrpc: "2.0", id: msg.id ?? null, error: { code, message } });
   if (msg.method === "initialize") return reply({ protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "vulntriage-mcp", version: "2.2.0" } });
   if (msg.method === "ping") return reply({});
   if (msg.method === "tools/list") return reply({ tools: Object.entries(TOOLS).map(([name, t]) =>
@@ -71,7 +98,7 @@ rl.on("line", (line) => {
     if (!args || typeof args !== "object" || Array.isArray(args))
       return reply({ isError: true, content: [{ type: "text", text: "arguments must be an object" }] });
     try {
-      return reply({ content: [{ type: "text", text: JSON.stringify(t.fn(args), null, 2) }] });
+      return reply({ content: [{ type: "text", text: JSON.stringify(t.fn(normalizeArgs(name, args)), null, 2) }] });
     } catch (e) {
       return reply({ isError: true, content: [{ type: "text", text: String(e.message || e) }] });
     }
@@ -79,4 +106,35 @@ rl.on("line", (line) => {
   // 未知 method：有 id 是 request，回 JSON-RPC error；没 id 是
   // notification（比如 notifications/initialized），不回。
   if (msg.id !== undefined) replyError(-32601, `method not found: ${msg.method}`);
+}
+
+// 单行上限 1MB：readline 会把无换行的超长行全缓冲进内存，
+// 这里自己切行，超限整行丢弃并回一个错误，后面的行照常处理。
+const MAX_LINE = 1024 * 1024;
+let buf = "";
+let discarding = false;
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  buf += chunk;
+  let nl;
+  while ((nl = buf.indexOf("\n")) >= 0) {
+    const line = buf.slice(0, nl).replace(/\r$/, "");
+    buf = buf.slice(nl + 1);
+    if (discarding) { discarding = false; continue; }
+    if (line.length > MAX_LINE) {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: null,
+        error: { code: -32600, message: `line exceeds ${MAX_LINE} bytes` } }) + "\n");
+      continue;
+    }
+    handleLine(line);
+  }
+  if (!discarding && buf.length > MAX_LINE) {
+    discarding = true;
+    buf = "";
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: null,
+      error: { code: -32600, message: `line exceeds ${MAX_LINE} bytes` } }) + "\n");
+  } else if (discarding) {
+    buf = "";
+  }
 });
+process.stdin.on("end", () => { if (!discarding && buf.trim()) handleLine(buf); });

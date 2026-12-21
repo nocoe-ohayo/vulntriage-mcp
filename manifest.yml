@@ -106,6 +106,7 @@ modules:
         privilegeEscalation: { title: Privilege escalation, type: boolean, required: false }
         persistent: { title: Persistent effect, type: boolean, required: false }
         affectedVersions: { title: Affected version count, type: number, required: false }
+        issuetype: { title: Jira issue type (default Bug), type: string, required: false }
         projectKey: { title: Jira project key, type: string, required: false }
         create: { title: Create issue now, type: boolean, required: false }
     - key: triage-batch
@@ -116,15 +117,17 @@ modules:
       inputs:
         reports: { title: Reports JSON array as string, type: string, required: true }
     - key: export-cvss
-      name: Export CVSS 3.1 vector
+      name: Export CVSS 3.1/4.0 vector
       function: cvssFn
       actionType: GET
       description: >
-        Export a CVSS 3.1 vector and base score. Either pass a vector to
-        score as-is, or the triage fields and each metric is derived with
-        a stated rationale. Metrics can be overridden explicitly.
+        Export a CVSS 3.1 or 4.0 vector and base score (cvssVersion,
+        default 3.1). Either pass a vector to score as-is, or the triage
+        fields and each metric is derived with a stated rationale.
+        Metrics can be overridden explicitly.
       inputs:
-        vector: { title: CVSS 3.1 vector (optional), type: string, required: false }
+        cvssVersion: { title: CVSS version (3.1 or 4.0, default 3.1), type: string, required: false }
+        vector: { title: CVSS 3.1/4.0 vector (optional), type: string, required: false }
         component: { title: Component, type: string, required: false }
         componentType: { title: Component type, type: string, required: false }
         impact: { title: Impact (none/low/medium/high/critical), type: string, required: false }
@@ -140,7 +143,12 @@ modules:
         scope: { title: "Scope override (U/C)", type: string, required: false }
         confidentiality: { title: "C override (none/low/high)", type: string, required: false }
         integrity: { title: "I override (none/low/high)", type: string, required: false }
-        availability: { title: "A override (none/low/high)", type: string, required: false }
+        availability: { title: "A/VA override (none/low/high)", type: string, required: false }
+        attackRequirements: { title: "AT override, CVSS 4.0 (N/P)", type: string, required: false }
+        exploitMaturity: { title: "E override, CVSS 4.0 (A/P/U/X)", type: string, required: false }
+        subsequentConfidentiality: { title: "SC override, CVSS 4.0 (none/low/high)", type: string, required: false }
+        subsequentIntegrity: { title: "SI override, CVSS 4.0 (none/low/high)", type: string, required: false }
+        subsequentAvailability: { title: "SA override, CVSS 4.0 (none/low/high)", type: string, required: false }
     - key: find-duplicates
       name: Find duplicate reports
       function: duplicatesFn

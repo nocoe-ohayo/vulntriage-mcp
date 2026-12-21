@@ -35,6 +35,9 @@ export const findDuplicatesAction = guard(async (payload) => {
 
 // draft.description 是 markdown 风格纯文本，以前整篇塞一个 ADF
 // paragraph，## 和列表在 Jira 里就是一坨。拆成 heading/list/paragraph。
+const KNOWN_HEADINGS = new Set(["Summary", "Scoring rationale",
+  "Consistency warnings", "CVSS derivation", "Remediation", "Verification"]);
+
 export function descriptionToAdf(description) {
   const text = (t) => ({ type: "text", text: t });
   const content = [];
@@ -58,7 +61,10 @@ export function descriptionToAdf(description) {
   };
   for (const line of String(description || "").split("\n")) {
     if (line.trim() === "") { flush(); continue; }
-    if (line.startsWith("## ")) {
+    // 只认自己生成的章节标题。summary 里混进来的 "## Remediation"
+    // 以前会被提升成真标题伪造结构（generateJiraIssue 那边也转义了，
+    // 这里再兜一层）；不认识的 ## 行按普通段落原样保留。
+    if (line.startsWith("## ") && KNOWN_HEADINGS.has(line.slice(3).trim())) {
       flush();
       content.push({ type: "heading", attrs: { level: 2 }, content: [text(line.slice(3).trim())] });
     } else if (line.startsWith("- ")) { if (para.length || ordered.length) flush(); bullets.push(line.slice(2)); }
@@ -84,12 +90,26 @@ export const generateJiraIssueAction = guard(async (payload, createIssue) => {
   if (!PROJECT_KEY_RE.test(String(p.projectKey)))
     return { created: false, draft,
       error: `invalid projectKey: ${p.projectKey} (expected e.g. SEC, uppercase letters/digits)` };
+  // priority 以前 draft 算了但建单 body 没带，等于白算；issuetype
+  // 用 draft 里的（可由调用方指定），不再写死 Bug。
   const body = { fields: { project: { key: p.projectKey }, summary: draft.summary,
-    issuetype: { name: "Bug" }, labels: draft.labels,
+    issuetype: { name: draft.issuetype }, labels: draft.labels,
+    priority: { name: draft.priority },
     description: descriptionToAdf(draft.description) } };
   let res;
   try { res = await createIssue(body); }
   catch (e) { return { created: false, issueKey: null, draft, error: String(e?.message || e) }; }
   const data = await res.json().catch(() => ({}));
-  return { created: res.ok, issueKey: data.key || null, status: res.status, draft };
+  if (!res.ok) {
+    // 以前只回 status，Jira 到底为啥拒（没 Bug 类型/没权限/字段不对）
+    // 全靠猜。把 errorMessages/errors 摘出来。
+    const detail = [
+      ...(Array.isArray(data.errorMessages) ? data.errorMessages : []),
+      ...Object.entries(data.errors || {}).map(([k, v]) => `${k}: ${v}`),
+      ...(data.message ? [data.message] : []),
+    ].join("; ");
+    return { created: false, issueKey: null, status: res.status, draft,
+      error: `Jira create failed (${res.status})${detail ? ": " + detail : ""}` };
+  }
+  return { created: true, issueKey: data.key || null, status: res.status, draft };
 });
