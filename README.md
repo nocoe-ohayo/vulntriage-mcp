@@ -2,100 +2,97 @@
 
 [![test](https://github.com/nocoe-ohayo/vulntriage-mcp/actions/workflows/test.yml/badge.svg)](https://github.com/nocoe-ohayo/vulntriage-mcp/actions/workflows/test.yml)
 
-hi, i'm nocoe. i poke at android security, and honestly the annoying part
-isn't finding bugs, it's triage: the same issue reported three times (once
-in chinese, once in english, once by a scanner), everyone arguing about
-severity, and then someone still has to write the jira ticket.
+demo video first: https://youtu.be/8OhWtxxqnZ0
 
-so i built this for codegeist 2026 (apps for software teams, going for the
-atlassian mcp bonus). it's 7 mcp tools a rovo agent can call to score a
-report, check if it's a duplicate, work out the cvss, and draft the jira
-issue. the scoring is plain rules i wrote, not an llm, so the same report
-always gets the same score and it shows which factors pushed it up or down.
-if you disagree with a score you can at least see exactly why it landed there.
+ok so. the bug report problem.
+
+morning, someone files in chinese. exported ContactsProvider. no permission guard. any app can read contacts.
+
+afternoon, same bug again. english this time. "unguarded exported provider leaks contacts DB".
+
+then scanner files it third time. different words again.
+
+bro it's the same bug. three tickets. and people still argue severity. nobody write the jira issue yet.
+
+i do android security stuff. finding bug is ok. triage is the annoying part. so i built this for Codegeist 2026. Apps for Software Teams. also going for Atlassian MCP bonus.
+
+7 MCP tools. Rovo agent call them inside Jira. score report. check duplicate. do CVSS. draft jira issue.
+
+scoring is rules. i wrote them. not LLM. same report, same score, every time. and it tells you why. which factor push score up, which push down. you disagree? fine. at least you see why.
 
 ![VulnTriage demo: five synthetic reports scored, ranked, deduplicated, Jira draft generated](docs/demo.png)
 
-demo video: https://youtu.be/8OhWtxxqnZ0
+live Rovo run, real one: silent install report. exported installer service. third-party app install package, user confirm nothing.
 
-## Tools (Forge `rovo:mcp` module)
+score 96/100. Critical. CVSS 3.1 is 9.3. CVSS 4.0 is 9.4. both go into the Jira Bug. labels too, `cvss-9.3` and `cvss4-9.4`. 666
 
-| Tool | What it does |
+## tools
+
+Forge `rovo:mcp` module. 7 tools.
+
+| Tool | what it do |
 |---|---|
-| `score-vuln` | 0–100 score (severity capped at the impact tier), severity, SLA days, indicative bounty band, per-factor rationale, consistency warnings, embedded CVSS 3.1 + 4.0 |
-| `classify-component` | Maps a component to its attack-surface class (provider, deeplink/WebView, installer/OTA, TEE, native…) |
-| `suggest-remediation` | Class-specific fix steps + verification checklist |
-| `generate-jira-issue` | Ready-to-file Jira Bug draft; creates it only on explicit `create=true` + project key |
-| `triage-batch` | Scores and ranks a batch of reports into a prioritized queue, flagging likely duplicates |
-| `export-cvss` | CVSS 3.1 **or 4.0** vector + base score: derive each metric from triage fields with rationale, override any metric, or score a supplied vector (version auto-detected) |
-| `find-duplicates` | Duplicate detection by explainable token + bilingual (zh/en) concept similarity — shared terms/concepts and per-signal rationale, no embeddings |
+| `score-vuln` | 0–100 score. severity capped at impact tier. SLA days. bounty band (rough). per-factor rationale. consistency warnings. CVSS 3.1 + 4.0 inside |
+| `classify-component` | component -> attack surface class. provider, deeplink/WebView, installer/OTA, TEE, native, that kind |
+| `suggest-remediation` | fix steps for that class. plus verification checklist |
+| `generate-jira-issue` | Jira Bug draft, ready to file. only creates if `create=true` + project key. explicit |
+| `triage-batch` | batch of reports in. ranked queue out. likely duplicates flagged |
+| `export-cvss` | CVSS 3.1 or 4.0. derive metrics from triage fields, with rationale. override any metric. or give it a vector, it scores it. version auto-detect |
+| `find-duplicates` | duplicate check. token similarity + bilingual zh/en concept similarity. shows shared terms/concepts. no embeddings |
 
-Scoring weighs impact, exploitability, exported-without-permission state,
-user interaction, privilege escalation, persistence and version spread —
-the factors Android triagers actually argue about.
+score looks at: impact, exploitability, exported without permission, user interaction, privilege escalation, persistence, version spread.
 
-CVSS 3.1 export follows the FIRST base-score specification exactly
-(including its round-up rule), and CVSS 4.0 export implements the official
-MacroVector lookup (270 entries, from FIRST's BSD-2-Clause reference
-implementation) plus interpolation — both verified against known vectors
-in the test suite (3.1 `AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H` = 9.8;
-4.0 `…/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N` = 9.3). Pass `cvssVersion: "4.0"`
-to `export-cvss`, or just hand it a `CVSS:4.0/…` vector. The silent-install
-demo report derives 3.1 **9.3 Critical** and 4.0 **9.4 Critical**
-(subsequent-system impact mirrors the impact tier when privilege
-escalation is set), and both vectors plus `cvss-9.3` / `cvss4-9.4` labels
-land in the generated Jira Bug.
+basically the stuff triagers argue about.
 
-Duplicate detection tokenizes title/summary/component (camelCase and
-package names split, stopwords dropped; Chinese reports are segmented with
-`Intl.Segmenter` plus character bigrams) and computes token Jaccard
-similarity. A second, bilingual signal maps Chinese and English keywords
-to canonical concepts （联系人/contacts, 静默安装/silent install,
-中间人/MITM, …) and takes the concept-set Jaccard, so the same bug filed
-in Chinese and in English — near-zero shared tokens — still matches.
-Same-component (+0.15) and same-class (+0.05) bonuses apply on top, a
-data-type conflict (contacts vs SMS provider) caps the score below
-`duplicate`, and every verdict returns the shared terms/concepts behind
-it (`duplicate` ≥ 0.60, `likely-duplicate` ≥ 0.40,
-`possible-duplicate` ≥ 0.25). The demo's reworded contacts-provider
-report matches the original at 0.95.
+## CVSS part
 
-Measured on a 40-pair hand-labelled set (20 duplicate / 20 distinct,
-en–en + zh–zh + zh–en, hard negatives included;
-[docs/dedupe-eval.md](docs/dedupe-eval.md), reproduce with
-`npm run eval:dedupe`):
+3.1 follows FIRST spec exactly. round-up rule included.
 
-| Threshold | TP | FP | FN | TN | Precision | Recall |
+4.0 use official MacroVector lookup. 270 entries. from FIRST reference implementation, BSD-2-Clause. plus interpolation.
+
+tests check known vectors. 3.1 `AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H` = 9.8. 4.0 `…/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N` = 9.3.
+
+want 4.0? pass `cvssVersion: "4.0"` to `export-cvss`. or just give `CVSS:4.0/…` vector. it figures out.
+
+## duplicate part
+
+tokenize title/summary/component. camelCase split. package name split. stopwords dropped. chinese use `Intl.Segmenter` + character bigrams. then token Jaccard.
+
+second signal: concept map. chinese and english keywords -> same concept. 联系人/contacts. 静默安装/silent install. 中间人/MITM. so zh report and en report, almost zero shared tokens, still match.
+
+same component +0.15. same class +0.05. data-type conflict (contacts vs SMS provider) caps score below `duplicate`. don't want false merge.
+
+verdicts: `duplicate` ≥ 0.60. `likely-duplicate` ≥ 0.40. `possible-duplicate` ≥ 0.25. every verdict shows shared terms/concepts. not black box.
+
+demo reworded contacts report matches original at 0.95.
+
+measured on 40 pairs. i labelled them. 20 duplicate, 20 distinct. en–en, zh–zh, zh–en. hard negatives inside. [docs/dedupe-eval.md](docs/dedupe-eval.md). reproduce: `npm run eval:dedupe`
+
+| threshold | TP | FP | FN | TN | precision | recall |
 |---|---|---|---|---|---|---|
 | ≥ 0.40 (flag for review) | 20 | 5 | 0 | 15 | 0.800 | 1.000 |
-| ≥ 0.60 (`duplicate` verdict) | 20 | 0 | 0 | 20 | 1.000 | 1.000 |
+| ≥ 0.60 (`duplicate`) | 20 | 0 | 0 | 20 | 1.000 | 1.000 |
 
-All 8 cross-language duplicate pairs are judged `duplicate`; before the
-concept map they scored 0.00–0.29 (`distinct`). The set is synthetic and
-authored in-repo — a regression benchmark, not a held-out estimate; see
-the eval doc for the false positives and limitations.
+8 cross-language duplicate pairs. all judged `duplicate`. before concept map they were 0.00–0.29. `distinct`. lol.
 
-## try it locally (no atlassian account needed)
+but honest: set is synthetic. i authored it. regression benchmark. not held-out proof.
 
-Requires **Node.js ≥ 20** (declared in `package.json` `engines`).
+## try locally
+
+no Atlassian account need. Node.js ≥ 20.
 
 ```bash
-npm test        # 74 unit tests (incl. CVSS reference vectors, handler tests, MCP smoke test, dedupe eval)
-npm run demo    # scores 5 synthetic reports with CVSS, duplicate check, ranked queue + Jira draft
-npm run mcp:local   # stdio MCP server; point any MCP client at it
-npm run eval:dedupe # duplicate-detection precision/recall on the 40-pair labelled set
+npm test            # 74 unit tests. CVSS vectors, handlers, MCP smoke, dedupe eval
+npm run demo        # 5 synthetic reports. score, duplicate check, ranked queue, Jira draft
+npm run mcp:local   # stdio MCP server. point MCP client at it
+npm run eval:dedupe # precision/recall on 40 labelled pairs
 ```
 
-Naming note: the Forge/Rovo tools use hyphens (`score-vuln`,
-`generate-jira-issue`, …) because that's the Forge action-key style; the
-local stdio MCP server exposes the same seven tools with underscores
-(`score_vuln`, `generate_jira_issue`, …), the usual MCP convention. Same
-functions underneath, just spelled for their platform.
+name thing: Forge/Rovo tools use hyphens. `score-vuln`. that's Forge action-key style. local MCP use underscores. `score_vuln`. normal MCP convention. same 7 tools. same functions. spelling different only.
 
-## Use it from Claude / Cursor (local MCP)
+## Claude / Cursor, local MCP
 
-Clone, then point your MCP client at the stdio server — no Atlassian
-account, no API key, everything runs locally (Node.js ≥ 20 required):
+clone first. point client at stdio server. no Atlassian account. no API key. all local. Node.js ≥ 20.
 
 ```json
 {
@@ -108,31 +105,21 @@ account, no API key, everything runs locally (Node.js ≥ 20 required):
 }
 ```
 
-- **Claude Desktop**: paste into `claude_desktop_config.json`
-  (Settings → Developer → Edit Config), restart. If the server fails to
-  start because `node` isn't found — GUI apps often don't inherit your
-  shell's `PATH` — run `which node` in a terminal (`where node` on
-  Windows) and use that absolute path as the `command` instead, e.g.
-  `"/opt/homebrew/bin/node"`.
-- **Cursor**: paste into `.cursor/mcp.json` in your project (or
-  `~/.cursor/mcp.json` globally).
-- **Claude Code**: `claude mcp add vulntriage -- node /absolute/path/to/vulntriage-mcp/src/mcp-local.js`
+Claude Desktop: paste into `claude_desktop_config.json`. Settings → Developer → Edit Config. restart. node not found? GUI app don't inherit shell PATH sometimes. run `which node`. windows `where node`. use absolute path as `command`. like `"/opt/homebrew/bin/node"`.
 
-Note: the local stdio server has no Jira write path, so
-`generate_jira_issue` there **always returns a draft only** — passing
-`create: true` (or a project key) is silently ignored, since those
-fields aren't even in the local tool's schema. Actually creating the
-issue requires the Forge/Rovo version below, where `create=true` plus a
-project key files it via `api.asUser()`.
+Cursor: `.cursor/mcp.json` in project. or `~/.cursor/mcp.json` global.
 
-Then ask: *"Score this report: exported ContactsProvider, no permission
-guard, high impact, functional exploit"* — or hand it a batch and ask
-for the ranked queue.
+Claude Code: `claude mcp add vulntriage -- node /absolute/path/to/vulntriage-mcp/src/mcp-local.js`
 
-## Deploy to an Atlassian site
+local server cannot create Jira issue. draft only. always. `create: true` not even in local schema. ignored. create need Forge/Rovo version. there `create=true` + project key, files via `api.asUser()`.
 
-Requires a free Atlassian Cloud developer site (Jira) with Rovo enabled and
-Forge CLI ≥ 13.3.0.
+then ask it: *"Score this report: exported ContactsProvider, no permission guard, high impact, functional exploit"*
+
+or give batch. ask ranked queue.
+
+## deploy to Atlassian
+
+need free Atlassian Cloud developer site. Jira. Rovo enabled. Forge CLI ≥ 13.3.0.
 
 ```bash
 npm install -g @forge/cli@latest
@@ -140,61 +127,45 @@ forge login
 forge register          # assigns real app.id into manifest.yml
 forge deploy -e production
 forge install --site <your-site>.atlassian.net --product Jira -e production
-# Installation link: developer console → app → Distribution →
+# installation link: developer console → app → Distribution →
 # Distribution controls → Edit → Sharing → select Jira → copy link
 ```
 
-Then in Jira: **Ask Rovo → Create agent → Add tools → Connected apps →
-VulnTriage MCP**, and ask: *"Score this report: exported ContactsProvider,
-no permission guard, high impact, functional exploit."*
+then Jira: Ask Rovo → Create agent → Add tools → Connected apps → VulnTriage MCP.
 
-Version note: `package.json` (and the local MCP server's reported
-version) tracks the deployed Forge app version — currently **3.1.0**,
-the 7-tool build. Forge assigns its own deployment version on every
-`forge deploy`, so after a redeploy the Forge console may show a newer
-number than the repo until `package.json` is bumped to match; the tool
-surface in `manifest.yml` is the source of truth either way.
+ask same thing: *"Score this report: exported ContactsProvider, no permission guard, high impact, functional exploit."*
 
-## rough edges, honestly
+version: `package.json` is 3.1.0 now. local MCP server reports same. tracks deployed Forge version, 7-tool build. Forge assigns own deployment version every `forge deploy`. console may show newer number after redeploy, until package.json bump. `manifest.yml` tool surface is source of truth.
 
-- the dedupe numbers above are on 40 pairs i labelled myself. it's a
-  regression check, not proof it works on your reports.
-- chinese/english duplicate matching leans on a concept map i wrote by
-  hand, so wording i didn't think of will slip through.
-- the bounty band is a rough guess to help prioritise, not any program's
-  actual payout table. don't quote it to a researcher.
-- the local mcp server can only draft jira issues, it can't create them.
-  creating needs the forge version.
-- forge manifest inputs are trimmed down on purpose: more than 10 inputs
-  on an action gets rejected, and rovo studio silently hides tools whose
-  inputs have no descriptions. learned that the hard way, see the commit
-  history.
+## limits, say it straight
 
-## Architecture
+dedupe numbers: 40 pairs, i labelled. regression check. not proof for your reports.
+
+zh/en matching: concept map i wrote by hand. wording i didn't think of? slip through.
+
+bounty band: rough guess. help prioritise only. not real payout table. don't quote to researcher bro.
+
+local MCP: draft only. create need Forge.
+
+Forge manifest inputs trimmed on purpose. more than 10 inputs, action rejected. Rovo Studio silently hides tools if inputs have no descriptions. learned hard way. commit history has it.
+
+## code layout
 
 ```
 manifest.yml        rovo:mcp module + 7 actions, write-only jira-work scope
-src/index.js        Forge entry; wires the real Jira create call into handlers
-src/handlers.js     Handler logic (JSON-string fallbacks, draft-vs-create gate)
-src/lib/triage.js   Pure scoring/CVSS/duplicate/remediation core (no I/O)
-src/mcp-local.js    Stdio MCP server serving the same tools locally
-demo/               Synthetic reports + demo runner
-eval/               Labelled dedupe pairs (40) + precision/recall runner
-test/               node:test unit tests (core + handlers + manifest consistency)
+src/index.js        Forge entry. wires real Jira create into handlers
+src/handlers.js     handler logic. JSON-string fallbacks, draft-vs-create gate
+src/lib/triage.js   pure core. scoring/CVSS/duplicate/remediation. no I/O
+src/mcp-local.js    stdio MCP server. same tools, local
+demo/               synthetic reports + demo runner
+eval/               labelled dedupe pairs (40) + precision/recall runner
+test/               node:test tests. core + handlers + manifest consistency
 ```
 
-Safety: scoring tools are read-only (`actionType: GET`); the single write
-path requires explicit `create=true` and runs `api.asUser()`, so it can
-never file issues the invoking user couldn't.
+safety: scoring tools read-only. `actionType: GET`. only write path need explicit `create=true`. runs `api.asUser()`. so cannot file issue user couldn't file themselves.
 
-Privacy: no personal data is collected, stored, or sent anywhere — see
-[PRIVACY.md](PRIVACY.md). Terms: [TERMS.md](TERMS.md). Code: MIT,
-see [LICENSE](LICENSE).
+privacy: no personal data collected, stored, sent. [PRIVACY.md](PRIVACY.md). terms: [TERMS.md](TERMS.md). MIT: [LICENSE](LICENSE).
 
-## other stuff i've made
+## other stuff i made
 
-- [metaxray](https://github.com/nocoe-ohayo/metaxray) — check/scrub image metadata in the browser, nothing uploaded
-- [cn-sdk-atlas](https://github.com/nocoe-ohayo/cn-sdk-atlas) — fingerprints for chinese android sdks, 63 of them so far
-- [apkhawk](https://github.com/nocoe-ohayo/apkhawk) — apk scanner cli, 34 rules, sarif output
-- [android-vuln-hunter-skills](https://github.com/nocoe-ohayo/android-vuln-hunter-skills) — 16 agent skills for auditing apks
-- vulntriage-mcp — this one
+[metaxray](https://github.com/nocoe-ohayo/metaxray) image metadata check/scrub in browser, nothing uploaded. [cn-sdk-atlas](https://github.com/nocoe-ohayo/cn-sdk-atlas) chinese android SDK fingerprints, 63 so far. [apkhawk](https://github.com/nocoe-ohayo/apkhawk) APK scanner CLI, 34 rules, SARIF. [android-vuln-hunter-skills](https://github.com/nocoe-ohayo/android-vuln-hunter-skills) 16 agent skills for auditing APKs. vulntriage-mcp is this one.
