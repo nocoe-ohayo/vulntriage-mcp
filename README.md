@@ -47,6 +47,8 @@ reworded contacts-provider report matches the original at 0.73.
 
 ## Try it in 30 seconds (no Atlassian account)
 
+Requires **Node.js ≥ 20** (declared in `package.json` `engines`).
+
 ```bash
 npm test        # 47 unit tests (incl. CVSS reference vectors, handler tests, MCP smoke test)
 npm run demo    # scores 5 synthetic reports with CVSS, duplicate check, ranked queue + Jira draft
@@ -62,7 +64,7 @@ functions underneath, just spelled for their platform.
 ## Use it from Claude / Cursor (local MCP)
 
 Clone, then point your MCP client at the stdio server — no Atlassian
-account, no API key, everything runs locally:
+account, no API key, everything runs locally (Node.js ≥ 20 required):
 
 ```json
 {
@@ -76,10 +78,21 @@ account, no API key, everything runs locally:
 ```
 
 - **Claude Desktop**: paste into `claude_desktop_config.json`
-  (Settings → Developer → Edit Config), restart.
+  (Settings → Developer → Edit Config), restart. If the server fails to
+  start because `node` isn't found — GUI apps often don't inherit your
+  shell's `PATH` — run `which node` in a terminal (`where node` on
+  Windows) and use that absolute path as the `command` instead, e.g.
+  `"/opt/homebrew/bin/node"`.
 - **Cursor**: paste into `.cursor/mcp.json` in your project (or
   `~/.cursor/mcp.json` globally).
 - **Claude Code**: `claude mcp add vulntriage -- node /absolute/path/to/vulntriage-mcp/src/mcp-local.js`
+
+Note: the local stdio server has no Jira write path, so
+`generate_jira_issue` there **always returns a draft only** — passing
+`create: true` (or a project key) is silently ignored, since those
+fields aren't even in the local tool's schema. Actually creating the
+issue requires the Forge/Rovo version below, where `create=true` plus a
+project key files it via `api.asUser()`.
 
 Then ask: *"Score this report: exported ContactsProvider, no permission
 guard, high impact, functional exploit"* — or hand it a batch and ask
