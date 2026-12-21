@@ -15,6 +15,7 @@ modules:
       name: Score Android vulnerability
       function: scoreVulnFn
       actionType: GET
+      actionVerb: GET
       description: >
         Score an Android vulnerability report 0-100 with severity, SLA and
         rationale from impact, exploitability, exported/permission state, user
@@ -46,6 +47,7 @@ modules:
       name: Classify Android component
       function: classifyFn
       actionType: GET
+      actionVerb: GET
       description: Classify an Android component into its attack-surface class.
       inputs:
         component: { title: Component name, type: string, required: true }
@@ -54,6 +56,7 @@ modules:
       name: Suggest remediation
       function: remediationFn
       actionType: GET
+      actionVerb: GET
       description: Remediation and verification steps for the component class.
       inputs:
         component: { title: Component name, type: string, required: true }
@@ -80,6 +83,7 @@ modules:
       name: Generate Jira issue draft
       function: jiraFn
       actionType: CREATE
+      actionVerb: CREATE
       description: >
         Build a ready-to-file Jira Bug (summary, description, priority, labels).
         Only creates the issue when create=true and projectKey given.
@@ -113,6 +117,7 @@ modules:
       name: Triage report batch
       function: batchFn
       actionType: GET
+      actionVerb: GET
       description: Score and rank a batch of vulnerability reports into a queue, flagging likely duplicates.
       inputs:
         reports: { title: Reports JSON array as string, type: string, required: true }
@@ -120,6 +125,7 @@ modules:
       name: Export CVSS 3.1/4.0 vector
       function: cvssFn
       actionType: GET
+      actionVerb: GET
       description: >
         Export a CVSS 3.1 or 4.0 vector and base score (cvssVersion,
         default 3.1). Either pass a vector to score as-is, or the triage
@@ -153,12 +159,11 @@ modules:
       name: Find duplicate reports
       function: duplicatesFn
       actionType: GET
+      actionVerb: GET
       description: >
-        Find duplicates of a report among candidates (or duplicate pairs
-        inside a batch) by explainable token similarity plus a bilingual
-        (Chinese/English) concept map, so the same bug filed in Chinese
-        and English still matches. Returns shared terms/concepts and
-        per-signal rationale.
+        Find duplicates of a report among candidates (or pairs in a batch)
+        by explainable token similarity plus a bilingual Chinese/English
+        concept map, so the same bug filed in either language matches.
       inputs:
         report: { title: Report JSON object as string, type: string, required: false }
         candidates: { title: Candidates JSON array as string, type: string, required: false }
