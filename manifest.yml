@@ -1,0 +1,140 @@
+modules:
+  rovo:mcp:
+    - key: vulntriage-mcp
+      name: VulnTriage MCP
+      tools:
+        - score-vuln
+        - classify-component
+        - suggest-remediation
+        - generate-jira-issue
+        - triage-batch
+        - export-cvss
+        - find-duplicates
+  action:
+    - key: score-vuln
+      name: Score Android vulnerability
+      function: scoreVulnFn
+      actionType: GET
+      description: >
+        Score an Android vulnerability report 0-100 with severity, SLA and
+        rationale from impact, exploitability, exported/permission state, user
+        interaction and privilege escalation.
+      inputs:
+        title: { title: Title, type: string, required: true }
+        component: { title: Component, type: string, required: false }
+        impact:
+          {
+            title: Impact (none/low/medium/high/critical),
+            type: string,
+            required: false
+          }
+        exploitability:
+          {
+            title: Exploitability (theoretical/poc/functional/weaponized),
+            type: string,
+            required: false
+          }
+        exported: { title: Exported component, type: boolean, required: false }
+        permissionGuard: { title: Permission guarded, type: boolean, required: false }
+        requiresUserInteraction: { title: Requires user interaction, type: boolean, required: false }
+        privilegeEscalation: { title: Privilege escalation, type: boolean, required: false }
+    - key: classify-component
+      name: Classify Android component
+      function: classifyFn
+      actionType: GET
+      description: Classify an Android component into its attack-surface class.
+      inputs:
+        component: { title: Component name, type: string, required: true }
+        componentType: { title: Component type, type: string, required: false }
+    - key: suggest-remediation
+      name: Suggest remediation
+      function: remediationFn
+      actionType: GET
+      description: Remediation and verification steps for the component class.
+      inputs:
+        component: { title: Component name, type: string, required: true }
+        impact: { title: Impact, type: string, required: false }
+    - key: generate-jira-issue
+      name: Generate Jira issue draft
+      function: jiraFn
+      actionType: CREATE
+      description: >
+        Build a ready-to-file Jira Bug (summary, description, priority, labels).
+        Only creates the issue when create=true and projectKey given.
+      inputs:
+        title: { title: Title, type: string, required: true }
+        summary: { title: Summary, type: string, required: false }
+        component: { title: Component, type: string, required: false }
+        impact: { title: Impact, type: string, required: false }
+        projectKey: { title: Jira project key, type: string, required: false }
+        create: { title: Create issue now, type: boolean, required: false }
+    - key: triage-batch
+      name: Triage report batch
+      function: batchFn
+      actionType: GET
+      description: Score and rank a batch of vulnerability reports into a queue, flagging likely duplicates.
+      inputs:
+        reports: { title: Reports JSON array as string, type: string, required: true }
+    - key: export-cvss
+      name: Export CVSS 3.1 vector
+      function: cvssFn
+      actionType: GET
+      description: >
+        Export a CVSS 3.1 vector and base score. Either pass a vector to
+        score as-is, or the triage fields and each metric is derived with
+        a stated rationale. Metrics can be overridden explicitly.
+      inputs:
+        vector: { title: CVSS 3.1 vector (optional), type: string, required: false }
+        component: { title: Component, type: string, required: false }
+        impact: { title: Impact (none/low/medium/high/critical), type: string, required: false }
+        exploitability: { title: Exploitability (theoretical/poc/functional/weaponized), type: string, required: false }
+        exported: { title: Exported component, type: boolean, required: false }
+        permissionGuard: { title: Permission guarded, type: boolean, required: false }
+        requiresUserInteraction: { title: Requires user interaction, type: boolean, required: false }
+        privilegeEscalation: { title: Privilege escalation, type: boolean, required: false }
+        attackVector: { title: "AV override (N/A/L/P)", type: string, required: false }
+        attackComplexity: { title: "AC override (L/H)", type: string, required: false }
+        privilegesRequired: { title: "PR override (N/L/H)", type: string, required: false }
+        userInteraction: { title: "UI override (N/R)", type: string, required: false }
+        scope: { title: "Scope override (U/C)", type: string, required: false }
+        confidentiality: { title: "C override (none/low/high)", type: string, required: false }
+        integrity: { title: "I override (none/low/high)", type: string, required: false }
+        availability: { title: "A override (none/low/high)", type: string, required: false }
+    - key: find-duplicates
+      name: Find duplicate reports
+      function: duplicatesFn
+      actionType: GET
+      description: >
+        Find duplicates of a report among candidates (or duplicate pairs
+        inside a batch) by explainable token similarity, with shared
+        terms and per-signal rationale.
+      inputs:
+        report: { title: Report JSON object as string, type: string, required: false }
+        candidates: { title: Candidates JSON array as string, type: string, required: false }
+        reports: { title: Reports JSON array as string (pair mode), type: string, required: false }
+        threshold: { title: Similarity threshold 0-1, type: number, required: false }
+  function:
+    - key: scoreVulnFn
+      handler: index.scoreVulnAction
+    - key: classifyFn
+      handler: index.classifyComponentAction
+    - key: remediationFn
+      handler: index.suggestRemediationAction
+    - key: jiraFn
+      handler: index.generateJiraIssueAction
+    - key: batchFn
+      handler: index.triageBatchAction
+    - key: cvssFn
+      handler: index.exportCvssAction
+    - key: duplicatesFn
+      handler: index.findDuplicatesAction
+permissions:
+  scopes:
+    - read:jira-work
+    - write:jira-work
+app:
+  runtime:
+    name: nodejs24.x
+    memoryMB: 256
+    architecture: arm64
+  id: ari:cloud:ecosystem::app/cc243bd2-f910-4d92-a69a-d802d4e70207

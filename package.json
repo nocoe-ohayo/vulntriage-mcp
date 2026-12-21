@@ -1,0 +1,18 @@
+{
+  "dependencies": {
+    "@forge/api": "^8.6.1"
+  },
+  "description": "VulnTriage MCP for Jira \u2014 Android vulnerability triage tools for Rovo/MCP agents (Codegeist 2026)",
+  "engines": {
+    "node": ">=20"
+  },
+  "name": "vulntriage-mcp",
+  "private": true,
+  "scripts": {
+    "demo": "node demo/demo.js",
+    "mcp:local": "node src/mcp-local.js",
+    "test": "node --test"
+  },
+  "type": "module",
+  "version": "1.1.0"
+}
