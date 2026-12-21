@@ -44,7 +44,7 @@ reworded contacts-provider report matches the original at 0.73.
 ## Try it in 30 seconds (no Atlassian account)
 
 ```bash
-npm test        # 34 unit tests (incl. CVSS reference vectors, handler tests, MCP smoke test)
+npm test        # 47 unit tests (incl. CVSS reference vectors, handler tests, MCP smoke test)
 npm run demo    # scores 5 synthetic reports with CVSS, duplicate check, ranked queue + Jira draft
 npm run mcp:local   # stdio MCP server; point any MCP client at it
 ```
@@ -75,7 +75,7 @@ VulnTriage MCP**, and ask: *"Score this report: exported ContactsProvider,
 no permission guard, high impact, functional exploit."*
 
 Version note: `package.json` (and the local MCP server's reported
-version) tracks the deployed Forge app version — currently **2.1.0**,
+version) tracks the deployed Forge app version — currently **2.2.0**,
 the 7-tool build. Forge assigns its own deployment version on every
 `forge deploy`, so after a redeploy the Forge console may show a newer
 number than the repo until `package.json` is bumped to match; the tool

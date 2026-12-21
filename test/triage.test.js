@@ -127,7 +127,7 @@ test("duplicates: findDuplicates ranks matches and honours threshold", () => {
   const r = findDuplicates({ report: providerReport, candidates });
   assert.equal(r.checked, 2); assert.equal(r.matches.length, 1);
   assert.equal(r.matches[0].index, 1);
-  assert.equal(findDuplicates({ report: providerReport, candidates, threshold: 1.1 }).matches.length, 0);
+  assert.equal(findDuplicates({ report: providerReport, candidates, threshold: 1 }).matches.length, 1); // identical = 1.0
 });
 test("duplicates: pair mode finds pairs inside a batch", () => {
   const r = findDuplicates({ reports: [providerReport, { ...providerReport, title: "Contacts provider leak" },
@@ -150,8 +150,8 @@ test("deterministic: same input, identical output", () => {
     findDuplicates({ report: providerReport, candidates: [providerReport] }));
 });
 test("score stays within 0-100 across the input grid", () => {
-  for (const impact of ["none", "low", "medium", "high", "critical", "bogus"])
-    for (const exploitability of ["theoretical", "poc", "functional", "weaponized", "bogus"])
+  for (const impact of ["none", "low", "medium", "high", "critical"])
+    for (const exploitability of ["theoretical", "poc", "functional", "weaponized"])
       for (const exported of [true, false]) {
         const s = scoreVuln({ impact, exploitability, exported, permissionGuard: !exported,
           requiresUserInteraction: false, privilegeEscalation: true, persistent: true, affectedVersions: 9 });

@@ -101,8 +101,10 @@ test("handler: jira create=true files issue with draft fields", async () => {
   assert.equal(seenBody.fields.summary, r.draft.summary);
   assert.ok(seenBody.fields.labels.includes("android-security"));
   assert.equal(seenBody.fields.description.type, "doc");
-  assert.ok(seenBody.fields.description.content[0].content[0].text
-    .includes("Scoring rationale"));
+  const adf = JSON.stringify(seenBody.fields.description);
+  assert.ok(adf.includes("Scoring rationale"));
+  assert.ok(seenBody.fields.description.content.some(n => n.type === "heading"));
+  assert.ok(seenBody.fields.description.content.some(n => n.type === "bulletList"));
 });
 
 test("handler: jira create failure surfaces status, tolerates non-JSON body", async () => {
