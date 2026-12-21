@@ -1,1 +1,48 @@
-[{"affectedVersions":4,"component":"com.example.contacts.ContactsProvider","exploitability":"functional","exported":true,"impact":"high","permissionGuard":false,"requiresUserInteraction":false,"summary":"Any app can query the exported provider without permission and read contacts.","title":"Unguarded exported provider leaks contacts DB"},{"component":"com.example.app.DeepLinkActivity","exploitability":"poc","exported":true,"impact":"medium","permissionGuard":false,"requiresUserInteraction":true,"summary":"Crafted link loads attacker page with native bridge exposed.","title":"Deeplink WebView JS bridge on untrusted origin"},{"component":"com.example.market.ExternalApiService","exploitability":"functional","exported":true,"impact":"critical","permissionGuard":false,"persistent":true,"privilegeEscalation":true,"requiresUserInteraction":false,"summary":"Third-party app triggers silent package install without user confirmation.","title":"Silent install via exported installer service"},{"component":"com.example.files.CompressPreviewActivity","exploitability":"poc","exported":false,"impact":"medium","requiresUserInteraction":true,"summary":"Archive entry ../ path writes outside target directory.","title":"Zip slip in file manager extract"},{"component":"com.example.app.SyncService","exploitability":"theoretical","exported":false,"impact":"low","requiresUserInteraction":false,"summary":"Debug log prints bearer token readable via bugreport.","title":"Verbose log leaks session token"}]
+[
+  {
+    "title": "logcat 里有 bearer token 明文??",
+    "summary": "sync 的 debug log 把 token 全打出来了，bugreport 里也能看到。影响没想好先报了，版本 3.2.1 复现",
+    "component": "com.example.app.SyncService",
+    "exported": false,
+    "permissionGuard": true,
+    "device": "pixel 8 / android 14"
+  },
+  {
+    "component": "com.example.market.ExternalApiService",
+    "title": "静默安装 ExternalApiService 没验签",
+    "impact": "critical",
+    "exploitability": "functional",
+    "summary": "第三方 app 直接 startService 就能装包，没弹窗没确认。poc 在 pixel 上跑通了，装了个 test apk 进去。感觉是 system 权限那个服务导出的问题",
+    "exported": true,
+    "permissionGuard": false,
+    "requiresUserInteraction": false,
+    "privilegeEscalation": true
+  },
+  {
+    "title": "ContactsProvider 导出没权限，通讯录能直接读",
+    "component": "com.example.contacts.ContactsProvider",
+    "summary": "any app query 就行，不用 READ_CONTACTS。名字电话都出来了。tested with a throwaway app, no permission declared at all",
+    "impact": "high",
+    "exploitability": "functional",
+    "exported": true,
+    "permissionGuard": false,
+    "requiresUserInteraction": false
+  },
+  {
+    "title": "解压 ../ 能写出去 (zip slip?)",
+    "summary": "crafted zip, entry name ../../x.txt, extract 的时候没拦，写到 app 目录外面去了。要用户自己点解压",
+    "impact": "medium",
+    "exploitability": "poc",
+    "requiresUserInteraction": true,
+    "component": "com.example.files.PreviewActivity"
+  },
+  {
+    "title": "deeplink opens webview w/ js bridge, any site??",
+    "component": "com.example.app.DeepLinkActivity",
+    "summary": "loadUrl takes url from intent extra, bridge is exposed to whatever page loads. need victim to tap the link first. spelling teh bridge name in poc was wrong first try lol",
+    "impact": "medium",
+    "exploitability": "poc",
+    "exported": "true",
+    "requiresUserInteraction": true
+  }
+]

@@ -20,11 +20,26 @@ i do android security stuff. finding bug is ok. triage is the annoying part. so 
 
 scoring is rules. i wrote them. not LLM. same report, same score, every time. and it tells you why. which factor push score up, which push down. you disagree? fine. at least you see why.
 
-![VulnTriage demo: five synthetic reports scored, ranked, deduplicated, Jira draft generated](docs/demo.png)
+![npm run demo output: five messy inbox reports scored in arrival order, queue, zh/en duplicate match, Jira draft head](docs/demo.png)
 
 live Rovo run, real one: silent install report. exported installer service. third-party app install package, user confirm nothing.
 
 score 96/100. Critical. CVSS 3.1 is 9.3. CVSS 4.0 is 9.4. both go into the Jira Bug. labels too, `cvss-9.3` and `cvss4-9.4`. 666
+
+`npm run demo` locally, inbox order, not sorted. one report didn't even
+fill in impact. that's fine, defaults kick in and it says so:
+
+```
+[0] logcat 里有 bearer token 明文??
+    Low 35/100 (impact/exploitability not filled in, defaults kicked in)
+    warning: permissionGuard=true but exported=false: guard is moot on a non-exported component
+[1] 静默安装 ExternalApiService 没验签
+    Critical 96/100, SLA 7d, CVSS 3.1 9.3  CVSS:3.1/AV:L/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H
+[2] ContactsProvider 导出没权限，通讯录能直接读
+    High 78/100, SLA 30d, CVSS 3.1 7.3  CVSS:3.1/AV:L/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:L
+...
+queue: #1 96 > #2 78 > #4 50 > #0 35 > #3 35  (Critical 1, High 1, Medium 1, Low 2)
+```
 
 ## tools
 
@@ -64,7 +79,9 @@ same component +0.15. same class +0.05. data-type conflict (contacts vs SMS prov
 
 verdicts: `duplicate` ≥ 0.60. `likely-duplicate` ≥ 0.40. `possible-duplicate` ≥ 0.25. every verdict shows shared terms/concepts. not black box.
 
-demo reworded contacts report matches original at 0.95.
+in the demo the contacts bug arrives in chinese, then again in english.
+token Jaccard is 0.128, basically nothing. concept match carries it to
+0.8, duplicate. that's the whole point of the second signal.
 
 measured on 40 pairs. i labelled them. 20 duplicate, 20 distinct. en–en, zh–zh, zh–en. hard negatives inside. [docs/dedupe-eval.md](docs/dedupe-eval.md). reproduce: `npm run eval:dedupe`
 
@@ -83,7 +100,7 @@ no Atlassian account need. Node.js ≥ 20.
 
 ```bash
 npm test            # 74 unit tests. CVSS vectors, handlers, MCP smoke, dedupe eval
-npm run demo        # 5 synthetic reports. score, duplicate check, ranked queue, Jira draft
+npm run demo        # 5 example reports, messy on purpose. score, dup check, queue, jira draft head
 npm run mcp:local   # stdio MCP server. point MCP client at it
 npm run eval:dedupe # precision/recall on 40 labelled pairs
 ```
@@ -157,7 +174,7 @@ src/index.js        Forge entry. wires real Jira create into handlers
 src/handlers.js     handler logic. JSON-string fallbacks, draft-vs-create gate
 src/lib/triage.js   pure core. scoring/CVSS/duplicate/remediation. no I/O
 src/mcp-local.js    stdio MCP server. same tools, local
-demo/               synthetic reports + demo runner
+demo/               example inbox reports + demo runner
 eval/               labelled dedupe pairs (40) + precision/recall runner
 test/               node:test tests. core + handlers + manifest consistency
 ```
