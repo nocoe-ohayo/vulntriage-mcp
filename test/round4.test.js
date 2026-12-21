@@ -115,12 +115,12 @@ test("round4: required fields + bad JSON at handler boundary", async () => {
   assert.match((await findDuplicatesAction({})).error, /report\+candidates or reports/);
 });
 
-test("round4: manifest write-only scope, version 3.1.0 everywhere", () => {
+test("round4: manifest write-only scope, version 3.2.0 everywhere", () => {
   const manifest = readFileSync(new URL("../manifest.yml", import.meta.url), "utf8");
   assert.ok(!manifest.includes("read:jira-work"));
   assert.ok(manifest.includes("write:jira-work"));
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "3.1.0");
+  assert.equal(pkg.version, "3.2.0");
   const mcp = readFileSync(new URL("../src/mcp-local.js", import.meta.url), "utf8");
-  assert.ok(mcp.includes('version: "3.1.0"'));
+  assert.ok(mcp.includes('version: "3.2.0"'));
 });

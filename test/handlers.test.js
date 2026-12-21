@@ -134,10 +134,9 @@ test("manifest: handlers exist and scoring inputs are complete", () => {
   for (const key of ["score-vuln", "generate-jira-issue"]) {
     const block = blocks.find(b => b.startsWith(key + "\n"));
     assert.ok(block, `no action block ${key}`);
-    // Studio 那边每个 action 最多 10 个 input，多了工具直接不显示
-  // (踩过坑)，所以 persistent/affectedVersions 这种次要字段砍掉了
-  for (const field of ["exploitability", "exported",
-      "permissionGuard", "requiresUserInteraction", "privilegeEscalation"])
+    // Studio 每 action 最多 10 input，布尔合成 flags 腾位给
+    // summary/componentType/persistent/affectedVersions
+    for (const field of ["exploitability", "flags", "summary", "componentType"])
       assert.ok(block.includes(`${field}:`), `${key} missing input ${field}`);
   }
   // 每个 input 都得有 description，少了 Studio 也会把工具吞掉

@@ -197,3 +197,12 @@ test("local MCP server lists 7 tools and answers calls", () => {
   assert.ok(replies[2].result.content[0].text.includes("9.8"));
   assert.equal(replies[3].result.isError, true);
 });
+
+test("flags string expands like old booleans, summary lands in jira draft", () => {
+  const a = scoreVuln({ title:"x", component:"com.example.InstallService", componentType:"service", impact:"critical", exploitability:"functional", flags:"exported,no-ui,privesc,persistent", affectedVersions:5 });
+  const b = scoreVuln({ title:"x", component:"com.example.InstallService", componentType:"service", impact:"critical", exploitability:"functional", exported:true, permissionGuard:false, requiresUserInteraction:false, privilegeEscalation:true, persistent:true, affectedVersions:5 });
+  assert.equal(a.score, b.score);
+  const j = generateJiraIssue({ title:"Silent install", summary:"PoC: exported service installs apk, no prompt", component:"com.example.InstallService", componentType:"service", impact:"critical", exploitability:"functional", flags:"exported,no-ui,privesc" });
+  assert.match(JSON.stringify(j), /PoC: exported service installs apk/);
+  assert.throws(() => scoreVuln({ flags:"bogus" }), /unknown flag/);
+});

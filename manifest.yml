@@ -38,10 +38,9 @@ modules:
             required: false,
             description: "See title for allowed values"
           }
-        exported: { title: Exported component, type: boolean, required: false, description: "Whether the component is exported to other apps" }
-        permissionGuard: { title: Permission guarded, type: boolean, required: false, description: "Whether a permission guards the component" }
-        requiresUserInteraction: { title: Requires user interaction, type: boolean, required: false, description: "Whether exploitation needs user interaction" }
-        privilegeEscalation: { title: Privilege escalation, type: boolean, required: false, description: "Whether scope changes / privilege escalation occurs" }
+        flags: { title: "Flags (exported,guarded,no-ui,ui,privesc,persistent)", type: string, required: false, description: "Comma flags: exported, guarded, no-ui, ui, privesc, persistent" }
+        persistent: { title: Persistent effect, type: boolean, required: false, description: "Whether the effect persists across reboots" }
+        affectedVersions: { title: Affected version count, type: number, required: false, description: "How many versions are affected" }
     - key: classify-component
       name: Classify Android component
       function: classifyFn
@@ -86,7 +85,9 @@ modules:
         Only creates the issue when create=true and projectKey given.
       inputs:
         title: { title: Title, type: string, required: true, description: "Title of the vulnerability report" }
+        summary: { title: Summary, type: string, required: false, description: "Vulnerability description / PoC details, goes into the Jira description" }
         component: { title: Component, type: string, required: false, description: "Android component name, e.g. com.example.InstallService" }
+        componentType: { title: Component type, type: string, required: false, description: "Component type: activity, service, receiver or provider" }
         impact:
           {
             title: Impact (none/low/medium/high/critical),
@@ -101,10 +102,7 @@ modules:
             required: false,
             description: "See title for allowed values"
           }
-        exported: { title: Exported component, type: boolean, required: false, description: "Whether the component is exported to other apps" }
-        permissionGuard: { title: Permission guarded, type: boolean, required: false, description: "Whether a permission guards the component" }
-        requiresUserInteraction: { title: Requires user interaction, type: boolean, required: false, description: "Whether exploitation needs user interaction" }
-        privilegeEscalation: { title: Privilege escalation, type: boolean, required: false, description: "Whether scope changes / privilege escalation occurs" }
+        flags: { title: "Flags (exported,guarded,no-ui,ui,privesc,persistent)", type: string, required: false, description: "Comma flags: exported, guarded, no-ui, ui, privesc, persistent" }
         projectKey: { title: Jira project key, type: string, required: false, description: "Jira project key, e.g. SEC" }
         create: { title: Create issue now, type: boolean, required: false, description: "Create the Jira issue now instead of only drafting it" }
     - key: triage-batch

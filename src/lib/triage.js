@@ -18,6 +18,27 @@ const MAX_COMPONENT = 500;
 function asObject(x) {
   return x && typeof x === "object" && !Array.isArray(x) ? x : {};
 }
+
+// manifest 每工具最多 10 个 input，布尔字段挤不下，合成 flags 字符串
+// 例: "exported,no-ui,privesc" 旧布尔字段照样认，flags 只补没给的
+function expandFlags(raw) {
+  const input = { ...asObject(raw) };
+  if (input.flags === undefined || input.flags === null || input.flags === "") return input;
+  const toks = String(input.flags).toLowerCase().split(/[\s,;|]+/).filter(Boolean);
+  const set = (k,v)=>{ if (input[k]===undefined) input[k]=v; };
+  for (const t of toks) {
+    if (t==="exported") set("exported",true);
+    else if (t==="guarded"||t==="permissionguard") set("permissionGuard",true);
+    else if (t==="unguarded"||t==="no-guard") set("permissionGuard",false);
+    else if (t==="no-ui"||t==="noui") set("requiresUserInteraction",false);
+    else if (t==="ui") set("requiresUserInteraction",true);
+    else if (t==="privesc"||t==="privilegeescalation") set("privilegeEscalation",true);
+    else if (t==="persistent") set("persistent",true);
+    else throw new Error(`unknown flag: ${t} (use exported,guarded,no-ui,ui,privesc,persistent)`);
+  }
+  return input;
+}
+
 function truncate(s, max) {
   const str = s == null ? "" : String(s);
   if (str.length <= max) return str;
@@ -590,7 +611,7 @@ function exportCvss40(rawInput = {}) {
 // export-cvss 入口：默认 3.1（老调用方不变），cvssVersion:"4.0" 出 4.0；
 // 直接给 vector 时按前缀自动认版本，跟 cvssVersion 冲突就报错别猜。
 export function exportCvss(rawInput = {}) {
-  const input = asObject(rawInput);
+  const input = expandFlags(rawInput);
   let version = input.cvssVersion === undefined || input.cvssVersion === null || input.cvssVersion === ""
     ? null : String(input.cvssVersion).trim();
   if (version === "4") version = "4.0";
@@ -611,7 +632,7 @@ export function exportCvss(rawInput = {}) {
 // 打分权重是我按平时 triage 习惯拍的，不是 CVSS 换算，两个分并排看
 
 export function scoreVuln(rawInput = {}) {
-  const input = asObject(rawInput);
+  const input = expandFlags(rawInput);
   const reasons = []; // 给人看的加分流水
   let score = 0;
   const impactKey = enumValue(IMPACT, input.impact, "medium", "impact");
@@ -700,7 +721,7 @@ const VERIFICATION = ["Reproduce with PoC on a patched build (must fail)",
   "Confirm no sibling components share the pattern"];
 
 export function suggestRemediation(rawInput = {}) {
-  const input = asObject(rawInput);
+  const input = expandFlags(rawInput);
   const scored = scoreVuln(input);
   return { componentClass: scored.componentClass, severity: scored.severity,
     slaDays: scored.slaDays, cvss: scored.cvss, cvss40: scored.cvss40,
@@ -709,7 +730,7 @@ export function suggestRemediation(rawInput = {}) {
 }
 
 export function generateJiraIssue(rawInput = {}) {
-  const input = asObject(rawInput);
+  const input = expandFlags(rawInput);
   const s = scoreVuln(input);
   const r = { steps: REMEDIATION[s.componentClass] || REMEDIATION["app-logic"],
     verification: VERIFICATION };
