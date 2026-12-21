@@ -23,7 +23,7 @@ same score, every factor explained.
 
 ## How we built it
 Forge app (nodejs24.x) with a pure, framework-free scoring core shared by
-the Forge actions, a local stdio MCP server, demo and 64 tests — so judges
+the Forge actions, a local stdio MCP server, demo and 74 tests — so judges
 can verify logic with `npm test` / `npm run demo` even before installing.
 CVSS scores are checked against official calculator vectors
 (3.1: 9.8 / 6.1 / 7.8 / 10.0 / 0; 4.0: 9.3 / 8.6 / 8.7 / 7.3 / 4.6).
@@ -42,7 +42,7 @@ links per component class.
 3. Duplicate check (30s): reworded contacts-provider report → 0.95 duplicate, shared terms shown.
 4. Batch triage (45s): 5 reports → ranked queue.
 5. Generate + create Jira Bug (60s): draft → issue in project.
-6. Local MCP + tests (30s): same 7 tools in any MCP client; 64 tests green, deterministic core.
+6. Local MCP + tests (30s): same 7 tools in any MCP client; 74 tests green, deterministic core.
 7. Close (15s): category + MCP bonus fit.
 
 ## Checklist before submit
@@ -55,5 +55,5 @@ links per component class.
 - [x] Submit before 2026-12-22 12:00 PT (2026-12-23 04:00 Taipei)
 
 - [ ] Current 7-tool build (CVSS 3.1 + 4.0 export, duplicate detection,
-      64 tests) redeployed and Devpost description/video updated before
+      74 tests) redeployed and Devpost description/video updated before
       2026-12-23 04:00 Taipei

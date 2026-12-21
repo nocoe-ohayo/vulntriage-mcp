@@ -96,7 +96,7 @@ function handleLine(line) {
   const reply = (result) => send({ jsonrpc: "2.0", id: msg.id ?? null, result });
   const replyError = (code, message) =>
     send({ jsonrpc: "2.0", id: msg.id ?? null, error: { code, message } });
-  if (msg.method === "initialize") return reply({ protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "vulntriage-mcp", version: "2.5.0" } });
+  if (msg.method === "initialize") return reply({ protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "vulntriage-mcp", version: "3.0.0" } });
   if (msg.method === "ping") return reply({});
   if (msg.method === "tools/list") return reply({ tools: Object.entries(TOOLS).map(([name, t]) =>
     ({ name, description: t.description, inputSchema: t.inputSchema })) });

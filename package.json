@@ -15,6 +15,6 @@
     "eval:dedupe": "node eval/run-dedupe-eval.js"
   },
   "type": "module",
-  "version": "2.5.0",
+  "version": "3.0.0",
   "license": "MIT"
 }

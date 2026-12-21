@@ -77,7 +77,7 @@ the eval doc for the false positives and limitations.
 Requires **Node.js ≥ 20** (declared in `package.json` `engines`).
 
 ```bash
-npm test        # 64 unit tests (incl. CVSS reference vectors, handler tests, MCP smoke test, dedupe eval)
+npm test        # 74 unit tests (incl. CVSS reference vectors, handler tests, MCP smoke test, dedupe eval)
 npm run demo    # scores 5 synthetic reports with CVSS, duplicate check, ranked queue + Jira draft
 npm run mcp:local   # stdio MCP server; point any MCP client at it
 npm run eval:dedupe # duplicate-detection precision/recall on the 40-pair labelled set
@@ -146,7 +146,7 @@ VulnTriage MCP**, and ask: *"Score this report: exported ContactsProvider,
 no permission guard, high impact, functional exploit."*
 
 Version note: `package.json` (and the local MCP server's reported
-version) tracks the deployed Forge app version — currently **2.5.0**,
+version) tracks the deployed Forge app version — currently **3.0.0**,
 the 7-tool build. Forge assigns its own deployment version on every
 `forge deploy`, so after a redeploy the Forge console may show a newer
 number than the repo until `package.json` is bumped to match; the tool
