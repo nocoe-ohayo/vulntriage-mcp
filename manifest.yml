@@ -189,6 +189,16 @@ permissions:
     - read:jira-work
     - write:jira-work
 app:
+  # 2027-01-05 起 rovo:mcp 没这块不让部署，先补上，省得评审期翻车
+  rovo:
+    tag: vtriage
+    description: Score, dedupe and file Android vulnerability reports in Jira
+    keywords:
+      - android
+      - vulnerability
+      - triage
+      - cvss
+      - jira
   runtime:
     name: nodejs24.x
     memoryMB: 256
