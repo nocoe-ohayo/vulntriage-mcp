@@ -11,6 +11,10 @@ VulnTriage turns that judgment into **deterministic MCP tools** any Rovo
 agent (or third-party MCP client) can call — same input, same score, with
 the rationale spelled out. No LLM guessing, no black box.
 
+![VulnTriage demo: five synthetic reports scored, ranked, deduplicated, Jira draft generated](docs/demo.png)
+
+Demo video: https://youtu.be/f6VIFpMoMG4
+
 ## Tools (Forge `rovo:mcp` module)
 
 | Tool | What it does |
@@ -54,6 +58,32 @@ Naming note: the Forge/Rovo tools use hyphens (`score-vuln`,
 local stdio MCP server exposes the same seven tools with underscores
 (`score_vuln`, `generate_jira_issue`, …), the usual MCP convention. Same
 functions underneath, just spelled for their platform.
+
+## Use it from Claude / Cursor (local MCP)
+
+Clone, then point your MCP client at the stdio server — no Atlassian
+account, no API key, everything runs locally:
+
+```json
+{
+  "mcpServers": {
+    "vulntriage": {
+      "command": "node",
+      "args": ["/absolute/path/to/vulntriage-mcp/src/mcp-local.js"]
+    }
+  }
+}
+```
+
+- **Claude Desktop**: paste into `claude_desktop_config.json`
+  (Settings → Developer → Edit Config), restart.
+- **Cursor**: paste into `.cursor/mcp.json` in your project (or
+  `~/.cursor/mcp.json` globally).
+- **Claude Code**: `claude mcp add vulntriage -- node /absolute/path/to/vulntriage-mcp/src/mcp-local.js`
+
+Then ask: *"Score this report: exported ContactsProvider, no permission
+guard, high impact, functional exploit"* — or hand it a batch and ask
+for the ranked queue.
 
 ## Deploy to an Atlassian site
 
@@ -100,3 +130,11 @@ never file issues the invoking user couldn't.
 Privacy: no personal data is collected, stored, or sent anywhere — see
 [PRIVACY.md](PRIVACY.md). Terms: [TERMS.md](TERMS.md). Code: MIT,
 see [LICENSE](LICENSE).
+
+## nocoe 的 Android 安全工具箱
+
+- [MetaXray](https://github.com/nocoe-ohayo/metaxray) — 零上传图片元数据审计/清洗，浏览器本地跑，复查 100→0
+- [cn-sdk-atlas](https://github.com/nocoe-ohayo/cn-sdk-atlas) — 国产 Android SDK 指纹库 + 检测 CLI，56 个 SDK
+- [APKHawk](https://github.com/nocoe-ohayo/apkhawk) — 零依赖 APK 安全扫描 CLI，30 条规则，SARIF 输出
+- [android-vuln-hunter-skills](https://github.com/nocoe-ohayo/android-vuln-hunter-skills) — 13 个 Agent Skills，让 AI 像 Android 安全研究员一样审计 APK
+- **VulnTriage MCP**（本仓库）— 确定性漏洞分级 MCP 工具：评分/CVSS/查重/Jira 草稿
