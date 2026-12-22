@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // 本地 stdio 版 MCP，没有 Atlassian 站点也能试。
-// 工具列表跟 manifest 里那 25 个保持一致，加工具记得两边都加。
-import { scoreVuln, classifyComponent, suggestRemediation, generateJiraIssue, triageBatch, exportCvss, findDuplicates, mapCwe, compareBatches, importSarif, exportSarif, importCsv, exportJiraCsv, routeOwners, planFixSprint, exportReport, exceptionRegister, trendReport, triageQuality, slaForecast, componentRisk, exposureSummary, notificationPayloads, jiraUpdateDiff, duplicateMergePlan, VERSION } from "./lib/triage.js";
+// 工具列表跟 manifest 里那 26 个保持一致，加工具记得两边都加。
+import { scoreVuln, classifyComponent, suggestRemediation, generateJiraIssue, triageBatch, exportCvss, findDuplicates, mapCwe, compareBatches, importSarif, exportSarif, importCsv, exportJiraCsv, routeOwners, planFixSprint, exportReport, exceptionRegister, trendReport, triageQuality, slaForecast, componentRisk, exposureSummary, notificationPayloads, jiraUpdateDiff, duplicateMergePlan, redactionCheck, VERSION } from "./lib/triage.js";
 
 // inputSchema 以前是空 object，客户端根本不知道该传什么。
 // 字段跟 manifest 的 inputs 对齐，枚举写进 schema 让客户端先拦一层。
@@ -253,6 +253,13 @@ const TOOLS = {
         { type: "string", description: "JSON array as string (same as Forge action)" }] },
       asOf: str("ISO date to judge SLA status against") },
       ["reports"]) },
+  redaction_check: { fn: redactionCheck, required: ["reports"],
+    description: "Scan title/summary/component for secrets and PII before sharing: private keys, AWS keys, JWTs, bearer tokens, URL credentials, named secrets, emails, long hex, IPs. Values masked never echoed; verdict do-not-share/review/shareable. Pattern scan, no findings is not proof of clean",
+    inputSchema: schema({
+      reports: { anyOf: [
+        { type: "array", maxItems: 100, items: { type: "object", properties: reportProps } },
+        { type: "string", description: "JSON array as string (same as Forge action)" }] } },
+      ["reports"]) },
 };
 // 字符串形式的 reports/candidates/report 跟 Forge handler 一样兜底解析。
 // 解析失败就报错，别静默空批（跟 handler 那边一个口径）。
@@ -266,7 +273,7 @@ function normalizeArgs(name, args) {
       : a[key] && typeof a[key] === "object" && !Array.isArray(a[key]);
     if (!ok) throw new Error(`${key} must be a JSON ${kind}`);
   };
-  if (["triage_batch", "export_sarif", "export_jira_csv", "route_owners", "plan_fix_sprint", "export_report", "exception_register", "triage_quality", "sla_forecast", "component_risk", "exposure_summary", "notification_payloads", "jira_update_diff", "duplicate_merge_plan"].includes(name)) parse("reports", "array");
+  if (["triage_batch", "export_sarif", "export_jira_csv", "route_owners", "plan_fix_sprint", "export_report", "exception_register", "triage_quality", "sla_forecast", "component_risk", "exposure_summary", "notification_payloads", "jira_update_diff", "duplicate_merge_plan", "redaction_check"].includes(name)) parse("reports", "array");
   if (name === "route_owners" || name === "notification_payloads" || name === "jira_update_diff") parse("owners", "object");
   if (name === "jira_update_diff") parse("existing", "array");
   if (name === "exception_register") parse("exceptions", "array");

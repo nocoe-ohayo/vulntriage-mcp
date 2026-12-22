@@ -28,6 +28,7 @@ modules:
         - notification-payloads
         - jira-update-diff
         - duplicate-merge-plan
+        - redaction-check
   action:
     - key: score-vuln
       name: Score Android vulnerability
@@ -442,6 +443,20 @@ modules:
       inputs:
         reports: { title: Reports JSON array as string, type: string, required: true, description: "JSON array of reports as a string" }
         asOf: { title: As-of date (ISO, for SLA status), type: string, required: false, description: "ISO date to judge SLA status against, e.g. 2026-12-23" }
+    - key: redaction-check
+      name: Redaction check before sharing
+      function: redactionFn
+      actionVerb: GET
+      description: >
+        Scan report title/summary/component for things that should
+        not leave the building: private keys, AWS keys, JWTs,
+        bearer tokens, URL credentials, named secrets, emails,
+        long hex strings, IP addresses. Matched values are masked,
+        never echoed, and title hits are replaced before echo.
+        Verdict per report: do-not-share / review / shareable.
+        Pattern scan only, no findings is not proof of clean.
+      inputs:
+        reports: { title: Reports JSON array as string, type: string, required: true, description: "JSON array of reports as a string" }
   function:
     - key: scoreVulnFn
       handler: index.scoreVulnAction
@@ -493,6 +508,8 @@ modules:
       handler: index.jiraUpdateDiffAction
     - key: mergePlanFn
       handler: index.duplicateMergePlanAction
+    - key: redactionFn
+      handler: index.redactionCheckAction
 permissions:
   # 只建单、从不读单，write 就够了（以前还带 read，权限过宽）
   scopes:

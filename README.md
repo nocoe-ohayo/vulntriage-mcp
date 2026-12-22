@@ -18,7 +18,7 @@ bro it's the same bug. three tickets. and people still argue severity. nobody wr
 
 i do android security stuff. finding bug is ok. triage is the annoying part. so i built this for Codegeist 2026. Apps for Software Teams. also going for Atlassian MCP bonus.
 
-25 MCP tools. Rovo agent call them inside Jira. score report. check duplicate. do CVSS. draft jira issue.
+26 MCP tools. Rovo agent call them inside Jira. score report. check duplicate. do CVSS. draft jira issue.
 
 scoring is rules. i wrote them. not LLM. same report, same score, every time. and it tells you why. which factor push score up, which push down. you disagree? fine. at least you see why.
 
@@ -77,7 +77,7 @@ date is pinned in the script. core never reads the clock.
 
 ## tools
 
-Forge `rovo:mcp` module. 25 tools.
+Forge `rovo:mcp` module. 26 tools.
 
 | Tool | what it do |
 |---|---|
@@ -108,6 +108,7 @@ Forge `rovo:mcp` module. 25 tools.
 | `notification-payloads` | batch (+ owners map) in, ready-to-send payloads out, grouped by owner. Slack Block Kit or generic plain text. High+ by default, filtered counted. no owners = one unassigned payload. titles escaped, a report title cannot ping the channel. generates only, sends nothing |
 | `jira-update-diff` | batch + existing Jira snapshot in, bulk-update diff out: create / update (priority, labels, assignee, reopen) / unchanged / not-in-batch. exact id or exact title matching, never fuzzy, matching the wrong issue updates the wrong issue. diff only, applies nothing |
 | `duplicate-merge-plan` | batch in, merge plan per duplicate cluster out. keep the highest-scored one. fields it is missing get filled from cluster mates, source named. conflicting fields listed, human decides, title rewording is not a conflict. earliest `reportedAt` wins, widest version range wins. merged report rescored. close-as-duplicate drafts included. plan only, closes nothing |
+| `redaction-check` | batch in, secret/PII scan out, before the reports go to a vendor or a weekly post. private keys, AWS keys, JWTs, bearer tokens, URL credentials, named secrets, emails, long hex, IPs. values masked, never echoed back, title hits replaced too. verdict per report: do-not-share / review / shareable. already-redacted text stays clean. pattern scan only, clean scan is not proof |
 
 score looks at: impact, exploitability, exported without permission, user interaction, privilege escalation, persistence, version spread.
 
@@ -153,13 +154,13 @@ but honest: set is synthetic. i authored it. regression benchmark. not held-out 
 no Atlassian account need. Node.js ≥ 20.
 
 ```bash
-npm test            # 242 unit tests. CVSS vectors, handlers, MCP smoke, dedupe eval, CLI, fuzz
+npm test            # 249 unit tests. CVSS vectors, handlers, MCP smoke, dedupe eval, CLI, fuzz
 npm run demo        # 5 example reports, messy on purpose. score, dup check, queue, jira draft head, week-later compare, sarif import + export
 npm run mcp:local   # stdio MCP server. point MCP client at it
 npm run eval:dedupe # precision/recall on 40 labelled pairs
 ```
 
-name thing: Forge/Rovo tools use hyphens. `score-vuln`. that's Forge action-key style. local MCP use underscores. `score_vuln`. normal MCP convention. same 25 tools. same functions. spelling different only.
+name thing: Forge/Rovo tools use hyphens. `score-vuln`. that's Forge action-key style. local MCP use underscores. `score_vuln`. normal MCP convention. same 26 tools. same functions. spelling different only.
 
 ## command line, for humans
 
@@ -189,6 +190,7 @@ node src/cli.js batch reports.json --exposure --as-of 2026-12-23 --format md
 node src/cli.js batch reports.json --notify --owners owners.json --as-of 2026-12-23 --format md
 node src/cli.js batch reports.json --jira-diff existing.json --owners owners.json --format md
 node src/cli.js batch reports.json --merge-plan --format md
+node src/cli.js batch reports.json --redaction-check --format md
 ```
 
 json for scripts. md paste into weekly report. csv into spreadsheet.
@@ -319,7 +321,7 @@ then Jira: Ask Rovo → Create agent → Add tools → Connected apps → VulnTr
 
 ask same thing: *"Score this report: exported ContactsProvider, no permission guard, high impact, functional exploit."*
 
-version: `package.json` is 3.20.0 now, local build with 25 tools (latest: `duplicate-merge-plan`) + CLI. deployed Forge version is still 3.2.1, 7-tool build, until next `forge deploy`. Forge assigns own deployment version every `forge deploy`. console may show newer number after redeploy, until package.json bump. `manifest.yml` tool surface is source of truth.
+version: `package.json` is 3.21.0 now, local build with 26 tools (latest: `redaction-check`) + CLI. deployed Forge version is still 3.2.1, 7-tool build, until next `forge deploy`. Forge assigns own deployment version every `forge deploy`. console may show newer number after redeploy, until package.json bump. `manifest.yml` tool surface is source of truth.
 
 ## limits, say it straight
 
@@ -336,7 +338,7 @@ Forge manifest inputs trimmed on purpose. more than 10 inputs, action rejected. 
 ## code layout
 
 ```
-manifest.yml        rovo:mcp module + 25 actions, write-only jira-work scope
+manifest.yml        rovo:mcp module + 26 actions, write-only jira-work scope
 src/index.js        Forge entry. wires real Jira create into handlers
 src/handlers.js     handler logic. JSON-string fallbacks, draft-vs-create gate
 src/lib/triage.js   pure core. scoring/CVSS/duplicate/remediation. no I/O

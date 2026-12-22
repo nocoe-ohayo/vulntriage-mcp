@@ -1,5 +1,23 @@
 # changelog
 
+## 3.21.0
+
+- 26th tool `redaction-check`: reports go to vendors,
+  weeklies, csv exports. scan title/summary/component
+  first for private keys, AWS keys, JWTs, bearer tokens,
+  URL credentials, named secrets, emails, long hex
+  strings, IP addresses. matched values masked, never
+  echoed (the checker leaking the secret would be funny,
+  once), title hits replaced before echo, verdict per
+  report do-not-share / review / shareable, worst first.
+  already-redacted text and version numbers stay clean.
+  reports that fail scoring still get scanned. pattern
+  scan only, no findings is not proof of clean
+- cli: `batch reports.json --redaction-check` (json/md)
+- deployed Forge is still 3.2.1 (7 tools), this is local
+  until the next `forge deploy`
+- 249 tests
+
 ## 3.20.0
 
 - 25th tool `duplicate-merge-plan`: dedupe says these

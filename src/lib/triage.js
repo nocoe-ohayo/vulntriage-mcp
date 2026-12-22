@@ -10,7 +10,7 @@ const EXPLOITABILITY = { theoretical: 0.3, poc: 0.6, functional: 0.85, weaponize
 export const MAX_BATCH = 100;
 // SARIF driver / MCP serverInfo 报的版本，跟 package.json 一起 bump，
 // test 里盯着两边对齐，别只改一边。
-export const VERSION = "3.20.0";
+export const VERSION = "3.21.0";
 const MAX_OUT = 50; // pairs/matches 最多回 50 条，100 条全同就是 4950 对，全塞回去 agent 上下文先爆了
 const MAX_TITLE = 255;      // Jira summary 上限就是 255
 const MAX_SUMMARY = 5000;   // description 里 summary 段的截断
@@ -3589,4 +3589,124 @@ export function duplicateMergePlan(rawInput = {}) {
       "highest-scored member, missing fields are filled from cluster " +
       "mates (earliest reportedAt, widest affectedVersions), " +
       "conflicting fields are listed, not resolved" };
+}
+
+// ---- 3.21: 分享前脱敏检查 ----
+// 报告要发给厂商、贴周报、导出 CSV 之前，先扫一遍
+// 有没有把真 token、邮箱、内网 IP 一起发出去。以前
+// 全靠眼睛，logcat 里 bearer 明文那种报告自己就在
+// 说这事。只扫 title/summary/component 三个文本字段，
+// 模式命中就报，值一律打码不回显原文（检查工具自己
+// 把密钥印出来就搞笑了），标题里命中的段也替换掉
+// 再回。扫不到不等于干净，note 里写明，这是模式
+// 扫描不是保证。打分失败的报告照样扫，泄密跟字段
+// 合不合法没关系。
+const REDACTION_PATTERNS = [
+  { type: "private-key", severity: "critical",
+    re: /-----BEGIN [A-Z ]*PRIVATE KEY-----/g,
+    hint: "private key material in the report text" },
+  { type: "aws-access-key", severity: "critical",
+    re: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g,
+    hint: "looks like an AWS access key id" },
+  { type: "jwt", severity: "high",
+    re: /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/g,
+    hint: "looks like a JWT; check whether it is still valid" },
+  { type: "bearer-token", severity: "high",
+    re: /\bbearer\s+[A-Za-z0-9._~+/=-]{8,}/gi,
+    hint: "bearer token written out in the report" },
+  { type: "url-credentials", severity: "high",
+    re: /\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:[^\s/@]+@/gi,
+    hint: "URL with embedded user:password" },
+  { type: "named-secret", severity: "high",
+    re: /\b(?:api[_-]?key|access[_-]?token|secret|password|passwd)\s*[:=]\s*[^\s,;]{6,}/gi,
+    hint: "a named secret with its value next to it" },
+  { type: "email", severity: "medium",
+    re: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g,
+    hint: "email address (PII) in the report" },
+  { type: "long-hex", severity: "medium",
+    re: /\b[0-9a-fA-F]{32,}\b/g,
+    hint: "long hex string; could be a hash, could be a key" },
+  { type: "ipv4", severity: "low",
+    re: /\b(?:\d{1,3}\.){3}\d{1,3}\b/g,
+    hint: "IP address; internal ones say more than you meant",
+    valid: (v) => v.split(".").every(o => Number(o) <= 255) },
+];
+const maskValue = (v) => v.length <= 6 ? "***"
+  : `${v.slice(0, 2)}***${v.slice(-2)} (${v.length} chars)`;
+export function redactionCheck(rawInput = {}) {
+  const input = asObject(rawInput);
+  if (input.reports === undefined || input.reports === null)
+    throw new Error("redaction-check: missing required field: reports");
+  const { items, dropped } = cleanReports(input.reports);
+  const FIELDS = ["title", "summary", "component"];
+  const MAX_SCAN = 20000, MAX_FINDINGS = 20;
+  const byType = {}, byVerdict = { "do-not-share": 0, review: 0, shareable: 0 };
+  const results = items.map(({ report, index }) => {
+    const hits = [];
+    const truncatedFields = [];
+    for (const field of FIELDS) {
+      if (typeof report[field] !== "string") continue;
+      let text = report[field];
+      if (text.length > MAX_SCAN) {
+        truncatedFields.push(field);
+        text = text.slice(0, MAX_SCAN);
+      }
+      for (const p of REDACTION_PATTERNS) {
+        p.re.lastIndex = 0;
+        for (const m of text.matchAll(p.re)) {
+          if (p.valid && !p.valid(m[0])) continue;
+          hits.push({ field, type: p.type, severity: p.severity,
+            masked: maskValue(m[0]), hint: p.hint,
+            at: m.index, len: m[0].length });
+        }
+      }
+    }
+    // 同一段被两个模式命中（bearer 又像 named-secret）
+    // 只留一条，严重的优先，别把计数刷大
+    const sevRank = { critical: 3, high: 2, medium: 1, low: 0 };
+    hits.sort((a, b) => sevRank[b.severity] - sevRank[a.severity] ||
+      a.at - b.at);
+    const kept = [];
+    for (const h of hits)
+      if (!kept.some(k => k.field === h.field &&
+          h.at < k.at + k.len && k.at < h.at + h.len)) kept.push(h);
+    kept.sort((a, b) => a.field.localeCompare(b.field) || a.at - b.at);
+    for (const h of kept) byType[h.type] = (byType[h.type] || 0) + 1;
+    const verdict = kept.some(h => sevRank[h.severity] >= 2)
+      ? "do-not-share" : kept.length ? "review" : "shareable";
+    byVerdict[verdict]++;
+    // 标题回显前把命中段换掉，不然检查结果自己泄密
+    let title = truncate(report.title, MAX_TITLE) || "(untitled)";
+    const titleHits = kept.filter(h => h.field === "title")
+      .sort((a, b) => b.at - a.at);
+    if (typeof report.title === "string" && titleHits.length) {
+      title = report.title;
+      for (const h of titleHits)
+        title = title.slice(0, h.at) + `[redacted:${h.type}]` +
+          title.slice(h.at + h.len);
+      title = truncate(title, MAX_TITLE);
+    }
+    return { index, title, verdict,
+      findings: kept.slice(0, MAX_FINDINGS)
+        .map(({ at, len, ...rest }) => rest),
+      ...(kept.length > MAX_FINDINGS
+        ? { findingsTruncated: kept.length - MAX_FINDINGS } : {}),
+      ...(truncatedFields.length ? { truncatedFields } : {}) };
+  }).sort((a, b) =>
+    ({ "do-not-share": 0, review: 1, shareable: 2 })[a.verdict] -
+    ({ "do-not-share": 0, review: 1, shareable: 2 })[b.verdict] ||
+    a.index - b.index);
+  const warnings = [];
+  if (byVerdict["do-not-share"])
+    warnings.push(`${byVerdict["do-not-share"]} report(s) contain ` +
+      "something that looks like a live secret; redact and rotate " +
+      "before sharing, deleting the text is not enough if it shipped");
+  return { summary: { scanned: items.length, dropped,
+      findings: Object.values(byType).reduce((a, n) => a + n, 0),
+      byType, byVerdict },
+    results, warnings, dropped,
+    note: "pattern scan of title/summary/component only; matched " +
+      "values are masked, never echoed. no findings is not proof " +
+      "the report is clean, and a hit can be a harmless hash or " +
+      "test value; a human still reads it before it goes out" };
 }
