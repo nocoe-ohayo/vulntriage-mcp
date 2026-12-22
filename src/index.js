@@ -25,6 +25,7 @@ export const slaForecastAction = handlers.slaForecastAction;
 export const componentRiskAction = handlers.componentRiskAction;
 export const exposureSummaryAction = handlers.exposureSummaryAction;
 export const notificationPayloadsAction = handlers.notificationPayloadsAction;
+export const jiraUpdateDiffAction = handlers.jiraUpdateDiffAction;
 
 export async function generateJiraIssueAction(payload) {
   return handlers.generateJiraIssueAction(payload, (body) =>

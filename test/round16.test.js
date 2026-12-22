@@ -139,7 +139,7 @@ test("local MCP: sla_forecast listed and callable", () => {
   assert.equal(res.status, 0, res.stderr);
   const replies = res.stdout.trim().split("\n").map(l => JSON.parse(l));
   const names = replies[0].result.tools.map(t => t.name);
-  assert.equal(names.length, 23);
+  assert.equal(names.length, 24);
   assert.ok(names.includes("sla_forecast"));
   assert.match(replies[1].result.content[0].text, /"overdue": 1/);
 });

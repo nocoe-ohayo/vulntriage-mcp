@@ -10,7 +10,7 @@ const EXPLOITABILITY = { theoretical: 0.3, poc: 0.6, functional: 0.85, weaponize
 export const MAX_BATCH = 100;
 // SARIF driver / MCP serverInfo 报的版本，跟 package.json 一起 bump，
 // test 里盯着两边对齐，别只改一边。
-export const VERSION = "3.18.0";
+export const VERSION = "3.19.0";
 const MAX_OUT = 50; // pairs/matches 最多回 50 条，100 条全同就是 4950 对，全塞回去 agent 上下文先爆了
 const MAX_TITLE = 255;      // Jira summary 上限就是 255
 const MAX_SUMMARY = 5000;   // description 里 summary 段的截断
@@ -3311,4 +3311,143 @@ export function notificationPayloads(rawInput = {}) {
       "owners map (route-owners rules) or everyone lands in " +
       "\"unassigned\". titles are escaped for slack mrkdwn, " +
       "so a report title cannot ping the channel" };
+}
+
+// ---- 3.19: Jira 批量更新 diff ----
+// 单子建完不是结束。下一批报告进来，分数变了、优先级
+// 该升了、标签还是上周的，人肉一张张对迟早漏。这里把
+// 这批唯一洞跟 Jira 现有单子快照对一遍：哪张要建、
+// 哪张改 priority/labels/assignee、哪张没变、哪张
+// 快照里有但这批没有（不等于修了，别乱关）。匹配只认
+// id/jiraKey 全等、标题全等、或我们自己生成的那种
+// "[Critical] title (component)" summary 全等——模糊
+// 匹配在批量更新里太危险，认错单改错单。只出 diff，
+// 不真改 Jira，应用是调用方审完之后的事。
+export function jiraUpdateDiff(rawInput = {}) {
+  const input = asObject(rawInput);
+  if (input.existing === undefined || input.existing === null)
+    throw new Error("jira-update-diff: missing required field: existing " +
+      "(array of {jiraKey, title, priority, labels, status, assignee})");
+  let existingRaw = input.existing;
+  if (typeof existingRaw === "string") {
+    try { existingRaw = JSON.parse(existingRaw); }
+    catch { throw new Error("existing must be a JSON array of Jira issues"); }
+  }
+  if (!Array.isArray(existingRaw))
+    throw new Error("existing must be an array of Jira issues");
+  if (existingRaw.length > MAX_BATCH)
+    throw new Error(`existing has ${existingRaw.length} entries, max is ${MAX_BATCH} per call`);
+  const batch = batchOf(input, "jira-update-diff");
+  const rawReports = Array.isArray(input.reports) ? input.reports : [];
+  // 有 owners 就顺手算 assignee 该是谁，口径同 route-owners
+  const ownerByIndex = new Map();
+  let warnings = [];
+  if (input.owners !== undefined && input.owners !== null) {
+    const routed = routeOwners(input);
+    for (const a of routed.assignments) ownerByIndex.set(a.index, a.owner);
+    warnings = routed.warnings;
+  }
+  const errors = [];
+  const existing = [];
+  existingRaw.forEach((e, i) => {
+    if (!e || typeof e !== "object" || Array.isArray(e)) {
+      errors.push({ index: i, error: "existing entry is not an object" });
+      return;
+    }
+    const labels = Array.isArray(e.labels)
+      ? e.labels.map(x => String(x).trim()).filter(Boolean)
+      : typeof e.labels === "string"
+        ? e.labels.split(/[;,]/).map(x => x.trim()).filter(Boolean)
+        : null;
+    existing.push({ at: i, raw: e, ids: reportIds(e),
+      jiraKey: [e.jiraKey, e.key, e.issueKey, e.id]
+        .find(v => typeof v === "string" && v.trim()) || null,
+      title: typeof e.title === "string" ? e.title : null,
+      summary: typeof e.summary === "string" ? e.summary : null,
+      priority: typeof e.priority === "string" && e.priority.trim()
+        ? e.priority.trim() : null,
+      labels, status: typeof e.status === "string" ? e.status.trim() : null,
+      assignee: [e.assignee, e.owner]
+        .find(v => typeof v === "string" && v.trim())?.trim() || null,
+      usedBy: null });
+  });
+  const create = [], update = [], unchanged = [];
+  for (const q of uniqueQueue(batch)) {
+    const raw = rawReports[q.index] || {};
+    const draft = generateJiraIssue({ ...raw, title: q.title });
+    const proposed = { summary: draft.summary, priority: draft.priority,
+      labels: draft.labels,
+      ...(ownerByIndex.has(q.index)
+        ? { assignee: ownerByIndex.get(q.index) } : {}) };
+    const ids = reportIds(raw);
+    let hit = existing.find(e => !e.usedBy &&
+      [...ids].some(id => e.ids.has(id)));
+    let matchedBy = hit ? "id" : null;
+    if (!hit) {
+      hit = existing.find(e => !e.usedBy &&
+        ((e.title && normTitle(e.title) === normTitle(q.title)) ||
+         (e.summary && normTitle(e.summary) === normTitle(draft.summary))));
+      matchedBy = hit ? "exact-title" : null;
+    }
+    const base = { index: q.index, title: q.title, score: q.score,
+      severity: q.severity, duplicateIndices: q.duplicateIndices,
+      ...(q.sla?.status ? { slaStatus: q.sla.status } : {}) };
+    if (!hit) { create.push({ ...base, proposed }); continue; }
+    hit.usedBy = q.index;
+    const changes = [];
+    if (!hit.priority ||
+        hit.priority.toLowerCase() !== proposed.priority.toLowerCase())
+      changes.push({ field: "priority", from: hit.priority,
+        to: proposed.priority });
+    const have = new Set((hit.labels || []).map(l => l.toLowerCase()));
+    const want = new Set(proposed.labels.map(l => l.toLowerCase()));
+    const addLabels = proposed.labels.filter(l => !have.has(l.toLowerCase()));
+    const removeLabels = (hit.labels || [])
+      .filter(l => !want.has(l.toLowerCase()));
+    if (addLabels.length || removeLabels.length)
+      changes.push({ field: "labels",
+        from: hit.labels, to: proposed.labels,
+        add: addLabels, remove: removeLabels,
+        ...(hit.labels === null ? { existingLabelsStated: false } : {}) });
+    if (proposed.assignee && hit.assignee !== proposed.assignee)
+      changes.push({ field: "assignee", from: hit.assignee,
+        to: proposed.assignee });
+    const closed = hit.status && CSV_CLOSED.has(hit.status.toLowerCase());
+    if (closed)
+      changes.push({ field: "status", from: hit.status,
+        to: "reopen (still in the batch)" });
+    const row = { ...base, jiraKey: hit.jiraKey, matchedBy,
+      status: hit.status, changes, proposed };
+    (changes.length ? update : unchanged).push(row);
+  }
+  // 快照里没被认领的：可能是修了、可能是这批没报、也可能
+  // 是同一洞的第二张单（跟已认领的同标题）。分开说，
+  // 不许一律当"已修复"关掉。
+  const claimedTitles = new Set(existing.filter(e => e.usedBy !== null)
+    .flatMap(e => [e.title, e.summary].filter(Boolean).map(normTitle)));
+  const notInBatch = [], duplicateExisting = [];
+  for (const e of existing.filter(x => x.usedBy === null)) {
+    const row = { jiraKey: e.jiraKey, title: e.title || e.summary,
+      priority: e.priority, status: e.status, assignee: e.assignee };
+    if ([e.title, e.summary].filter(Boolean)
+        .some(t => claimedTitles.has(normTitle(t))))
+      duplicateExisting.push({ ...row,
+        suggestion: "same title as a matched issue; review as duplicate, do not auto-close" });
+    else notInBatch.push(row);
+  }
+  return { ...(hasField(input, "asOf")
+      ? { asOf: parseIsoDate(input.asOf, "asOf").day } : {}),
+    summary: { uniqueReports: create.length + update.length + unchanged.length,
+      create: create.length, update: update.length,
+      unchanged: unchanged.length, notInBatch: notInBatch.length,
+      duplicateExisting: duplicateExisting.length,
+      reopen: update.filter(r =>
+        r.changes.some(c => c.field === "status")).length },
+    create, update, unchanged, notInBatch, duplicateExisting,
+    warnings, errors, failed: batch.failed, dropped: batch.dropped,
+    batchErrors: batch.errors,
+    note: "diff only, nothing is created or updated in Jira; " +
+      "matching is exact id/jiraKey or exact title/summary, never " +
+      "fuzzy. notInBatch means absent from this batch, not proof " +
+      "of a fix" };
 }

@@ -3,7 +3,7 @@
 // 一份 reports.json 进来，队列出去。json 给脚本，md 贴周报，
 // csv 扔表格。零依赖，node 直接跑。
 import { readFileSync } from "node:fs";
-import { scoreVuln, triageBatch, compareBatches, importSarif, exportSarif, importCsv, exportJiraCsv, routeOwners, planFixSprint, exportReport, exceptionRegister, trendReport, triageQuality, slaForecast, componentRisk, exposureSummary, notificationPayloads } from "./lib/triage.js";
+import { scoreVuln, triageBatch, compareBatches, importSarif, exportSarif, importCsv, exportJiraCsv, routeOwners, planFixSprint, exportReport, exceptionRegister, trendReport, triageQuality, slaForecast, componentRisk, exposureSummary, notificationPayloads, jiraUpdateDiff } from "./lib/triage.js";
 
 const HELP = `vulntriage — score and rank Android vuln reports, locally
 
@@ -12,6 +12,7 @@ usage:
              [--owners owners.json] [--capacity N] [--exceptions exceptions.json --as-of YYYY-MM-DD] [--quality]
              [--sla-forecast --as-of YYYY-MM-DD [--horizon-days N]] [--component-risk [--top N]] [--exposure]
              [--notify [--owners owners.json] [--channel slack|generic] [--min-severity High] [--max-per-owner 5]]
+             [--jira-diff existing.json [--owners owners.json]]
   vulntriage batch --example [--as-of YYYY-MM-DD] [--format json|md|csv|sarif]
   vulntriage batch <after.json> --compare <before.json> [--format json|md|csv]
              [--as-of-before YYYY-MM-DD] [--as-of-after YYYY-MM-DD] [--threshold 0.4]
@@ -70,6 +71,11 @@ Block Kit or --channel generic plain text), High and above
 by default (--min-severity moves the line). add --owners to
 group by owner, without it everyone is unassigned. it only
 generates payloads, nothing is sent.
+--jira-diff existing.json diffs the batch against a
+snapshot of existing Jira issues ([{jiraKey,title,priority,
+labels,status,assignee}]): create / update / unchanged /
+not-in-batch. exact id/title matching only. diff only,
+nothing in Jira is touched. --owners adds assignee diff.
 --owners owners.json assigns each unique report by component
 class ({"installer-ota":"alice","default":["bob","carol"]}),
 pools split by load. --capacity N plans the sprint: overdue
@@ -406,6 +412,27 @@ function notifyMd(r) {
   return lines.join("\n") + "\n";
 }
 
+function jiraDiffMd(r) {
+  const s = r.summary;
+  const lines = [`# jira update diff: ${s.create} to create, ${s.update} to update, ` +
+    `${s.unchanged} unchanged, ${s.notInBatch} not in batch, ` +
+    `${s.duplicateExisting} possible duplicate(s)${r.asOf ? " (as of " + r.asOf + ")" : ""}`, ""];
+  if (r.create.length) lines.push("## create", "",
+    ...r.create.map(q => `- ${q.severity} ${q.score} ${mdCell(q.proposed.summary)} ` +
+      `(priority ${q.proposed.priority}${q.proposed.assignee ? ", assignee " + mdCell(q.proposed.assignee) : ""})`), "");
+  if (r.update.length) lines.push("## update", "",
+    ...r.update.flatMap(q => [`- ${mdCell(q.jiraKey || "(no key)")} ${q.severity} ${q.score} ${mdCell(q.title)}`,
+      ...q.changes.map(c => `  - ${c.field}: ${mdCell(Array.isArray(c.from) ? c.from.join(", ") : c.from ?? "(unset)")} -> ${mdCell(Array.isArray(c.to) ? c.to.join(", ") : c.to)}`)]), "");
+  if (r.unchanged.length) lines.push("## unchanged", "",
+    ...r.unchanged.map(q => `- ${mdCell(q.jiraKey || "(no key)")} ${mdCell(q.title)}`), "");
+  if (r.notInBatch.length) lines.push("## not in this batch (not proof of fix)", "",
+    ...r.notInBatch.map(q => `- ${mdCell(q.jiraKey || "(no key)")} ${mdCell(q.title || "(untitled)")}`), "");
+  if (r.duplicateExisting.length) lines.push("## possible duplicates in Jira", "",
+    ...r.duplicateExisting.map(q => `- ${mdCell(q.jiraKey || "(no key)")} ${mdCell(q.title || "(untitled)")}: ${mdCell(q.suggestion)}`), "");
+  if (r.warnings.length) lines.push(...r.warnings.map(w => `- warning: ${mdCell(w)}`));
+  return lines.join("\n") + "\n";
+}
+
 const [cmd, ...rest] = process.argv.slice(2);
 if (!cmd || cmd === "--help" || cmd === "-h" || cmd === "help") {
   process.stdout.write(HELP);
@@ -421,6 +448,7 @@ let slaForecastFlag = false, horizonDays;
 let componentRiskFlag = false, topN;
 let exposureFlag = false;
 let notifyFlag = false, channel, minSeverity, maxPerOwner;
+let jiraDiffFile = null;
 for (let i = 0; i < rest.length; i++) {
   const a = rest[i];
   if (a === "--as-of") asOf = rest[++i] ?? fail("--as-of needs a date", 2);
@@ -447,6 +475,7 @@ for (let i = 0; i < rest.length; i++) {
   else if (a === "--channel") channel = rest[++i] ?? fail("--channel needs slack|generic", 2);
   else if (a === "--min-severity") minSeverity = rest[++i] ?? fail("--min-severity needs a severity", 2);
   else if (a === "--max-per-owner") maxPerOwner = rest[++i] ?? fail("--max-per-owner needs a number", 2);
+  else if (a === "--jira-diff") jiraDiffFile = rest[++i] ?? fail("--jira-diff needs an existing.json file", 2);
   else if (a.startsWith("--")) fail(`unknown option: ${a}`, 2);
   else if (!file) file = a;
   else fail(`unexpected argument: ${a}`, 2);
@@ -464,7 +493,7 @@ if (cmd === "trend" && asOf)
   fail("trend snapshots carry their own asOf each, drop --as-of", 2);
 if (compareFile && cmd !== "batch") fail("--compare only works with batch", 2);
 if (includeSuppressed && cmd !== "batch") fail("--include-suppressed only works with batch (SARIF input)", 2);
-if ((format === "sarif" || format === "jira-csv" || format === "report" || ownersFile || capacity !== undefined || exceptionsFile || quality || slaForecastFlag || componentRiskFlag || exposureFlag || notifyFlag) && compareFile)
+if ((format === "sarif" || format === "jira-csv" || format === "report" || ownersFile || capacity !== undefined || exceptionsFile || quality || slaForecastFlag || componentRiskFlag || exposureFlag || notifyFlag || jiraDiffFile) && compareFile)
   fail(`--format ${format} exports one batch, --compare diffs two: drop one`, 2);
 if (keepDuplicates && format !== "sarif" && format !== "jira-csv")
   fail("--keep-duplicates only applies to --format sarif/jira-csv", 2);
@@ -472,18 +501,22 @@ if (includeClosed && cmd !== "batch")
   fail("--include-closed only works with batch (CSV input)", 2);
 if (projectKey && format !== "jira-csv")
   fail("--project-key only applies to --format jira-csv", 2);
-if ((ownersFile || capacity !== undefined || exceptionsFile || quality || slaForecastFlag || componentRiskFlag || exposureFlag || notifyFlag) && cmd !== "batch")
-  fail("--owners/--capacity/--exceptions/--quality/--sla-forecast/--component-risk/--exposure/--notify only work with batch", 2);
-if ([capacity !== undefined, exceptionsFile, quality, slaForecastFlag, componentRiskFlag, exposureFlag].filter(Boolean).length > 1 ||
-    (notifyFlag && [capacity !== undefined, exceptionsFile, quality, slaForecastFlag, componentRiskFlag, exposureFlag].some(Boolean)) ||
-    (ownersFile && !notifyFlag && [capacity !== undefined, exceptionsFile, quality, slaForecastFlag, componentRiskFlag, exposureFlag].some(Boolean)))
-  fail("--owners assigns (or groups --notify), --capacity plans, --exceptions checks the register, --quality grades reports, --sla-forecast forecasts breaches, --component-risk ranks components, --exposure counts reachability, --notify builds payloads: one at a time, --owners+--notify excepted", 2);
+if ((ownersFile || capacity !== undefined || exceptionsFile || quality || slaForecastFlag || componentRiskFlag || exposureFlag || notifyFlag || jiraDiffFile) && cmd !== "batch")
+  fail("--owners/--capacity/--exceptions/--quality/--sla-forecast/--component-risk/--exposure/--notify/--jira-diff only work with batch", 2);
+{
+  const modes = [capacity !== undefined, exceptionsFile, quality,
+    slaForecastFlag, componentRiskFlag, exposureFlag, notifyFlag,
+    jiraDiffFile].filter(Boolean).length;
+  if (modes > 1 || (ownersFile && modes === 0 ? false :
+      ownersFile && !notifyFlag && !jiraDiffFile && modes > 0))
+    fail("--owners assigns (or groups --notify / --jira-diff), --capacity plans, --exceptions checks the register, --quality grades reports, --sla-forecast forecasts breaches, --component-risk ranks components, --exposure counts reachability, --notify builds payloads, --jira-diff diffs Jira: one at a time, --owners with --notify/--jira-diff excepted", 2);
+}
 if ((channel !== undefined || minSeverity !== undefined || maxPerOwner !== undefined) && !notifyFlag)
   fail("--channel/--min-severity/--max-per-owner only apply to --notify", 2);
-if ((quality || slaForecastFlag || componentRiskFlag || exposureFlag || notifyFlag) && format === "report")
-  fail("--quality/--sla-forecast/--component-risk/--exposure/--notify grade/forecast/rank/count/notify, --format report writes the weekly: drop one", 2);
-if ((ownersFile || capacity !== undefined || exceptionsFile || quality || slaForecastFlag || componentRiskFlag || exposureFlag || notifyFlag) && !["json", "md"].includes(format))
-  fail("--owners/--capacity/--exceptions/--quality/--sla-forecast/--component-risk/--exposure/--notify output json or md", 2);
+if ((quality || slaForecastFlag || componentRiskFlag || exposureFlag || notifyFlag || jiraDiffFile) && format === "report")
+  fail("--quality/--sla-forecast/--component-risk/--exposure/--notify/--jira-diff grade/forecast/rank/count/notify/diff, --format report writes the weekly: drop one", 2);
+if ((ownersFile || capacity !== undefined || exceptionsFile || quality || slaForecastFlag || componentRiskFlag || exposureFlag || notifyFlag || jiraDiffFile) && !["json", "md"].includes(format))
+  fail("--owners/--capacity/--exceptions/--quality/--sla-forecast/--component-risk/--exposure/--notify/--jira-diff output json or md", 2);
 if (slaForecastFlag && !asOf)
   fail("--sla-forecast needs --as-of YYYY-MM-DD (forecast from a date you pass, not the clock)", 2);
 if (horizonDays !== undefined && !slaForecastFlag)
@@ -628,8 +661,8 @@ try {
       fail("--include-suppressed only applies to SARIF input", 2);
     if (includeClosed && !afterSide.csv)
       fail("--include-closed only applies to CSV input", 2);
-    if (format === "report" || ownersFile || capacity !== undefined || exceptionsFile || quality || slaForecastFlag || componentRiskFlag || exposureFlag || notifyFlag) {
-      let owners, exceptions;
+    if (format === "report" || ownersFile || capacity !== undefined || exceptionsFile || quality || slaForecastFlag || componentRiskFlag || exposureFlag || notifyFlag || jiraDiffFile) {
+      let owners, exceptions, existing;
       if (ownersFile) {
         try { owners = JSON.parse(readFileSync(ownersFile, "utf8")); }
         catch (e) { fail(`cannot read owners file ${ownersFile}: ${e.message}`); }
@@ -642,8 +675,19 @@ try {
         if (!Array.isArray(exceptions))
           fail(`exceptions file ${exceptionsFile} must be a JSON array or {"exceptions": [...]}`);
       }
+      if (jiraDiffFile) {
+        try {
+          const parsed = JSON.parse(readFileSync(jiraDiffFile, "utf8"));
+          existing = Array.isArray(parsed) ? parsed : parsed?.existing;
+        } catch (e) { fail(`cannot read existing file ${jiraDiffFile}: ${e.message}`); }
+        if (!Array.isArray(existing))
+          fail(`existing file ${jiraDiffFile} must be a JSON array or {"existing": [...]}`);
+      }
       const out = format === "report"
         ? exportReport({ reports, ...(asOf ? { asOf } : {}) })
+        : jiraDiffFile
+          ? jiraUpdateDiff({ reports, existing,
+              ...(ownersFile ? { owners } : {}), ...(asOf ? { asOf } : {}) })
         : notifyFlag
           ? notificationPayloads({ reports, ...(ownersFile ? { owners } : {}),
               ...(asOf ? { asOf } : {}), ...(channel ? { channel } : {}),
@@ -669,7 +713,7 @@ try {
       const remap = (i) => indexMap?.[i] ??
         afterSide.sarif?.sources[i]?.resultIndex ??
         afterSide.csv?.sources[i]?.row ?? i;
-      for (const list of [out.assignments, out.unassignedList, out.selected, out.deferred, out.covered, out.resurfaced, out.uncovered, out.items])
+      for (const list of [out.assignments, out.unassignedList, out.selected, out.deferred, out.covered, out.resurfaced, out.uncovered, out.items, out.create, out.update, out.unchanged])
         for (const q of list || []) {
           q.index = remap(q.index);
           q.duplicateIndices = (q.duplicateIndices || []).map(remap);
@@ -691,7 +735,8 @@ try {
         for (const m of e.matches) m.index = remap(m.index);
       for (const r of out.reminders || []) r.matches = r.matches.map(remap);
       process.stdout.write(format === "report" ? out.markdown
-        : format === "md" ? (notifyFlag ? notifyMd(out)
+        : format === "md" ? (jiraDiffFile ? jiraDiffMd(out)
+          : notifyFlag ? notifyMd(out)
           : ownersFile ? routeMd(out)
           : exceptionsFile ? exceptionMd(out)
           : quality ? qualityMd(out)

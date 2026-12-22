@@ -26,6 +26,7 @@ modules:
         - component-risk
         - exposure-summary
         - notification-payloads
+        - jira-update-diff
   action:
     - key: score-vuln
       name: Score Android vulnerability
@@ -409,6 +410,23 @@ modules:
         channel: { title: "Channel (slack/generic)", type: string, required: false, description: "slack for Block Kit payload, generic for plain text, default slack" }
         minSeverity: { title: Minimum severity, type: string, required: false, description: "Only notify at or above this severity: Critical/High/Medium/Low/Informational, default High" }
         maxPerOwner: { title: Max reports per owner, type: number, required: false, description: "Reports listed per payload, default 5, max 20; the rest are counted" }
+    - key: jira-update-diff
+      name: Jira bulk update diff
+      function: jiraDiffFn
+      actionVerb: GET
+      description: >
+        Diff a triaged batch against a snapshot of existing Jira
+        issues: which unique reports need creating, which matched
+        issues need priority/labels/assignee changes (or reopening),
+        which are unchanged, and which snapshot issues are absent
+        from this batch (not proof of a fix). Matching is exact
+        id/jiraKey or exact title/summary, never fuzzy. Diff only,
+        applies nothing.
+      inputs:
+        reports: { title: Reports JSON array as string, type: string, required: true, description: "JSON array of reports as a string" }
+        existing: { title: Existing Jira issues JSON array as string, type: string, required: true, description: "JSON array of {jiraKey, title, priority, labels, status, assignee} as a string" }
+        owners: { title: Owners JSON object as string, type: string, required: false, description: "JSON object mapping component class to owner; enables assignee diff" }
+        asOf: { title: As-of date (ISO, for SLA status), type: string, required: false, description: "ISO date to judge SLA status against, e.g. 2026-12-23" }
   function:
     - key: scoreVulnFn
       handler: index.scoreVulnAction
@@ -456,6 +474,8 @@ modules:
       handler: index.exposureSummaryAction
     - key: notifyFn
       handler: index.notificationPayloadsAction
+    - key: jiraDiffFn
+      handler: index.jiraUpdateDiffAction
 permissions:
   # 只建单、从不读单，write 就够了（以前还带 read，权限过宽）
   scopes:

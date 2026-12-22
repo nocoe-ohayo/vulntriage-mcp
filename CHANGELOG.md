@@ -1,5 +1,25 @@
 # changelog
 
+## 3.19.0
+
+- 24th tool `jira-update-diff`: next batch comes in,
+  scores moved, priorities are stale. diff the unique
+  queue against a snapshot of existing Jira issues:
+  create / update (priority, labels add+remove,
+  assignee with an owners map, reopen when closed but
+  still reported) / unchanged / not-in-batch, plus
+  possible duplicate issues already in Jira. matching
+  is exact id/jiraKey or exact title/summary, never
+  fuzzy. diff only, applies nothing, not-in-batch is
+  not proof of a fix
+- cli: `batch reports.json --jira-diff existing.json
+  [--owners owners.json]` (json/md)
+- `docs/launch.md`: launch post drafts + pre-post
+  checklist. drafts only, nothing posted
+- deployed Forge is still 3.2.1 (7 tools), this is local
+  until the next `forge deploy`
+- 235 tests
+
 ## 3.18.0
 
 - 23rd tool `notification-payloads`: queue is ranked and

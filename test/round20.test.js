@@ -96,7 +96,7 @@ test("handler + manifest: notification-payloads wired", async () => {
   assert.ok(yml.includes("- notification-payloads"));
   assert.ok(yml.includes("handler: index.notificationPayloadsAction"));
   const block = yml.split("- key: notification-payloads")[1]
-    .split("\n  function:")[0];
+    .split("\n    - key: jira-update-diff")[0];
   const inputs = block.split("inputs:")[1]
     .split("\n").filter(l => /^ {8}\w+:/.test(l));
   assert.ok(inputs.length <= 10, `${inputs.length} inputs`);
