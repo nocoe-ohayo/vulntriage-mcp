@@ -22,6 +22,7 @@ modules:
         - exception-register
         - trend-report
         - triage-quality
+        - sla-forecast
   action:
     - key: score-vuln
       name: Score Android vulnerability
@@ -340,6 +341,21 @@ modules:
       inputs:
         reports: { title: Reports JSON array as string, type: string, required: true, description: "JSON array of reports as a string" }
         minReadyScore: { title: Ready threshold 0-100, type: number, required: false, description: "Quality score at or above which a report counts as ready, default 70" }
+    - key: sla-forecast
+      name: SLA breach forecast
+      function: forecastFn
+      actionVerb: GET
+      description: >
+        Forecast SLA breaches from asOf over horizonDays (default
+        30): unique reports already overdue, due within 7 days,
+        due within the horizon, beyond it, and unknown (no
+        reportedAt, never counted as safe). Breaching severity
+        mix, next due date, and how many would be overdue at the
+        horizon if nothing gets fixed. Duplicates collapsed.
+      inputs:
+        reports: { title: Reports JSON array as string, type: string, required: true, description: "JSON array of reports as a string" }
+        asOf: { title: As-of date (ISO, required), type: string, required: true, description: "ISO date to forecast from, e.g. 2026-12-23; core never reads the clock" }
+        horizonDays: { title: Horizon in days, type: number, required: false, description: "Forecast window in days, default 30, max 365" }
   function:
     - key: scoreVulnFn
       handler: index.scoreVulnAction
@@ -379,6 +395,8 @@ modules:
       handler: index.trendReportAction
     - key: qualityFn
       handler: index.triageQualityAction
+    - key: forecastFn
+      handler: index.slaForecastAction
 permissions:
   # 只建单、从不读单，write 就够了（以前还带 read，权限过宽）
   scopes:

@@ -1,5 +1,21 @@
 # changelog
 
+## 3.14.0
+
+- 20th tool `sla-forecast`: the queue says what is overdue
+  now, this says what breaches next. batch + `asOf` in,
+  unique reports bucketed overdue / due within 7d / due
+  within `horizonDays` (default 30) / beyond / unknown,
+  breaching severity mix, next due date, and how many
+  would be overdue at the horizon if nothing gets fixed.
+  no `reportedAt` lands in unknown, never counted as safe.
+  duplicates collapsed, `asOf` required, no clock reading
+- cli: `batch reports.json --sla-forecast --as-of
+  YYYY-MM-DD [--horizon-days N]` (json/md)
+- deployed Forge is still 3.2.1 (7 tools), this is local
+  until the next `forge deploy`
+- 203 tests
+
 ## 3.13.0
 
 - 19th tool `triage-quality`: half of triage is chasing

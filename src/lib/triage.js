@@ -10,7 +10,7 @@ const EXPLOITABILITY = { theoretical: 0.3, poc: 0.6, functional: 0.85, weaponize
 export const MAX_BATCH = 100;
 // SARIF driver / MCP serverInfo 报的版本，跟 package.json 一起 bump，
 // test 里盯着两边对齐，别只改一边。
-export const VERSION = "3.13.0";
+export const VERSION = "3.14.0";
 const MAX_OUT = 50; // pairs/matches 最多回 50 条，100 条全同就是 4950 对，全塞回去 agent 上下文先爆了
 const MAX_TITLE = 255;      // Jira summary 上限就是 255
 const MAX_SUMMARY = 5000;   // description 里 summary 段的截断
@@ -2927,4 +2927,73 @@ export function triageQuality(rawInput = {}) {
       "(specific title, summary, repro/evidence, component, valid fields), " +
       "not whether the bug is real. a short report can still be Critical; " +
       "do not auto-close on this score" };
+}
+
+// ---- 3.14: SLA 到期预报 ----
+// 队列只说现在逾期几单，老板问的是"这个月还会爆几单"。
+// 这里按唯一洞算：已逾期、7 天内、horizon 内、horizon 外、
+// 没 reportedAt 算不出来的 unknown。unknown 不许当安全，
+// 它只是没日期。预报假设啥都不修，写明了，别拿它当承诺。
+export function slaForecast(rawInput = {}) {
+  const input = asObject(rawInput);
+  if (!hasField(input, "asOf"))
+    throw new Error("sla-forecast: missing required field: asOf " +
+      "(ISO date to forecast from; core never reads the clock)");
+  const asOf = parseIsoDate(input.asOf, "asOf");
+  const horizonDays = hasField(input, "horizonDays")
+    ? parseCount(input.horizonDays, "horizonDays") : 30;
+  if (!Number.isInteger(horizonDays) || horizonDays > 365)
+    throw new Error(`invalid horizonDays: ${echo(input.horizonDays)} (expected integer 0-365)`);
+  const batch = batchOf(input, "sla-forecast");
+  const unique = uniqueQueue(batch);
+  const items = unique.map(q => {
+    const base = { index: q.index, title: q.title, score: q.score,
+      severity: q.severity, componentClass: q.componentClass,
+      duplicateIndices: q.duplicateIndices };
+    if (!q.sla?.dueDate || q.sla.daysRemaining === undefined)
+      return { ...base, dueDate: null, daysLeft: null, bucket: "unknown" };
+    const daysLeft = q.sla.daysRemaining;
+    const bucket = daysLeft < 0 ? "overdue"
+      : daysLeft <= 7 ? "due-within-7"
+      : daysLeft <= horizonDays ? "due-within-horizon"
+      : "beyond-horizon";
+    return { ...base, dueDate: q.sla.dueDate, daysLeft, bucket };
+  });
+  // 最先到期的排前面，同天分高的先；没日期的垫底但不消失
+  items.sort((a, b) =>
+    (a.daysLeft === null) - (b.daysLeft === null) ||
+    (a.daysLeft ?? 0) - (b.daysLeft ?? 0) ||
+    b.score - a.score || a.index - b.index);
+  const count = (bucket) => items.filter(x => x.bucket === bucket).length;
+  const breaching = items.filter(x =>
+    x.daysLeft !== null && x.daysLeft <= horizonDays);
+  const bySeverityBreaching = Object.fromEntries(
+    SEVERITIES.map(s => [s, breaching.filter(x => x.severity === s).length]));
+  const upcoming = items.filter(x => x.daysLeft !== null && x.daysLeft >= 0);
+  const warnings = [];
+  if (count("unknown"))
+    warnings.push(`${count("unknown")} unique report(s) have no reportedAt, ` +
+      "so no due date; unknown is not the same as safe");
+  return { asOf: asOf.day, horizonDays,
+    horizonDate: new Date(asOf.time + horizonDays * 86400000)
+      .toISOString().slice(0, 10),
+    summary: { uniqueReports: unique.length,
+      overdue: count("overdue"), dueWithin7: count("due-within-7"),
+      dueWithinHorizon: count("due-within-horizon"),
+      beyondHorizon: count("beyond-horizon"), unknown: count("unknown"),
+      breachingWithinHorizon: breaching.length,
+      // 到 horizon 那天真正算逾期的是 dueDate 在那天之前的，
+      // 正好那天到期的还不算逾期，别多算一单
+      overdueAtHorizon: items.filter(x =>
+        x.daysLeft !== null && x.daysLeft < horizonDays).length },
+    bySeverityBreaching,
+    nextDue: upcoming.length
+      ? { index: upcoming[0].index, title: upcoming[0].title,
+          dueDate: upcoming[0].dueDate, daysLeft: upcoming[0].daysLeft }
+      : null,
+    items, warnings,
+    failed: batch.failed, dropped: batch.dropped,
+    note: "forecast assumes nothing gets fixed or closed before the " +
+      "horizon date. duplicates are collapsed to unique reports; " +
+      "reports without reportedAt land in unknown, not in safe" };
 }
