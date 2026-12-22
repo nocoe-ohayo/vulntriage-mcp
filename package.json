@@ -1,6 +1,6 @@
 {
   "name": "vulntriage-mcp",
-  "version": "3.11.0",
+  "version": "3.12.0",
   "description": "vuln triage tools for rovo agents (forge mcp), my codegeist entry",
   "license": "MIT",
   "private": true,

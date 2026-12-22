@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // 本地 stdio 版 MCP，没有 Atlassian 站点也能试。
-// 工具列表跟 manifest 里那 17 个保持一致，加工具记得两边都加。
-import { scoreVuln, classifyComponent, suggestRemediation, generateJiraIssue, triageBatch, exportCvss, findDuplicates, mapCwe, compareBatches, importSarif, exportSarif, importCsv, exportJiraCsv, routeOwners, planFixSprint, exportReport, exceptionRegister, VERSION } from "./lib/triage.js";
+// 工具列表跟 manifest 里那 18 个保持一致，加工具记得两边都加。
+import { scoreVuln, classifyComponent, suggestRemediation, generateJiraIssue, triageBatch, exportCvss, findDuplicates, mapCwe, compareBatches, importSarif, exportSarif, importCsv, exportJiraCsv, routeOwners, planFixSprint, exportReport, exceptionRegister, trendReport, VERSION } from "./lib/triage.js";
 
 // inputSchema 以前是空 object，客户端根本不知道该传什么。
 // 字段跟 manifest 的 inputs 对齐，枚举写进 schema 让客户端先拦一层。
@@ -163,6 +163,19 @@ const TOOLS = {
       asOf: str("ISO date to judge expiry against (required, no clock reading)"),
       warnDays: { type: "number", description: "Expiring-soon window in days, default 30" } },
       ["reports", "exceptions", "asOf"]) },
+  trend_report: { fn: trendReport, required: ["snapshots"],
+    description: "Trend across 2-12 dated snapshots: unique/severity/SLA/ageing buckets per snapshot, added/gone per step and first-to-last, oldest in the latest, direction from four named signals. Duplicates clustered before counting",
+    inputSchema: schema({
+      snapshots: { anyOf: [
+        { type: "array", maxItems: 12, items: { type: "object", properties: {
+          label: str("Snapshot label, e.g. week-48"),
+          asOf: str("ISO date this snapshot is as of"),
+          reports: { type: "array", maxItems: 100,
+            items: { type: "object", properties: reportProps } } } } },
+        { type: "string", description: "JSON array as string (same as Forge action)" }] },
+      threshold: { type: "number", minimum: 0, maximum: 1,
+        description: "Match similarity threshold, default 0.4" } },
+      ["snapshots"]) },
 };
 // 字符串形式的 reports/candidates/report 跟 Forge handler 一样兜底解析。
 // 解析失败就报错，别静默空批（跟 handler 那边一个口径）。
@@ -179,6 +192,7 @@ function normalizeArgs(name, args) {
   if (["triage_batch", "export_sarif", "export_jira_csv", "route_owners", "plan_fix_sprint", "export_report", "exception_register"].includes(name)) parse("reports", "array");
   if (name === "route_owners") parse("owners", "object");
   if (name === "exception_register") parse("exceptions", "array");
+  if (name === "trend_report") parse("snapshots", "array");
   if (name === "plan_fix_sprint") parse("effortBySeverity", "object");
   if (name === "import_sarif") parse("sarif", "object");
   if (name === "compare_batches") { parse("before", "array"); parse("after", "array"); }

@@ -1,5 +1,23 @@
 # changelog
 
+## 3.12.0
+
+- 18th tool `trend-report`: compare was two batches, this
+  is the whole month. 2-12 dated snapshots in (each with
+  its own `asOf`, oldest first), per-snapshot unique count /
+  severity / SLA / ageing buckets (0-7/8-30/31-90/91-180/
+  181+ days from reportedAt, unknown stays unknown),
+  added/gone/changed per step and first-to-last reusing
+  compare matching, oldest reports in the latest snapshot
+  named, stale-over-90 and Critical/High-over-30 counted.
+  direction (improving/worsening/mixed/flat) is four named
+  signals voting, not a forecast. duplicates clustered
+  before counting, gone still is not proof of a fix
+- cli: `vulntriage trend snapshots.json [--format md]`
+- deployed Forge is still 3.2.1 (7 tools), this is local
+  until the next `forge deploy`
+- 187 tests
+
 ## 3.11.0
 
 - 17th tool `exception-register`: the signed-off pile.

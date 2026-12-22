@@ -20,6 +20,7 @@ modules:
         - plan-fix-sprint
         - export-report
         - exception-register
+        - trend-report
   action:
     - key: score-vuln
       name: Score Android vulnerability
@@ -308,6 +309,21 @@ modules:
         exceptions: { title: Exceptions JSON array as string, type: string, required: true, description: "JSON array of {reportId|jiraKey|title, approvedBy, reason, expiresAt, acceptedAt?} as a string" }
         asOf: { title: As-of date (ISO, required), type: string, required: true, description: "ISO date to judge expiry against, e.g. 2026-12-23; core never reads the clock" }
         warnDays: { title: Expiring-soon window in days, type: number, required: false, description: "Days before expiry that count as expiring-soon, default 30" }
+    - key: trend-report
+      name: Multi-snapshot trend and ageing
+      function: trendFn
+      actionVerb: GET
+      description: >
+        Trend across 2-12 dated snapshots of the queue: unique
+        count, severity, SLA and ageing buckets (0-7/8-30/31-90/
+        91-180/181+ days) per snapshot, added/gone/changed per
+        step and first-to-last, oldest reports in the latest
+        snapshot, and a direction call from four named signals.
+        Each snapshot carries its own asOf; duplicates are
+        clustered before counting so they cannot fake a trend.
+      inputs:
+        snapshots: { title: Snapshots JSON array as string, type: string, required: true, description: "JSON array of {label, asOf, reports} oldest first, as a string" }
+        threshold: { title: Match similarity threshold 0-1, type: number, required: false, description: "Similarity needed to call two reports the same bug across snapshots, default 0.4" }
   function:
     - key: scoreVulnFn
       handler: index.scoreVulnAction
@@ -343,6 +359,8 @@ modules:
       handler: index.exportReportAction
     - key: exceptionFn
       handler: index.exceptionRegisterAction
+    - key: trendFn
+      handler: index.trendReportAction
 permissions:
   # 只建单、从不读单，write 就够了（以前还带 read，权限过宽）
   scopes:

@@ -10,7 +10,7 @@ const EXPLOITABILITY = { theoretical: 0.3, poc: 0.6, functional: 0.85, weaponize
 export const MAX_BATCH = 100;
 // SARIF driver / MCP serverInfo 报的版本，跟 package.json 一起 bump，
 // test 里盯着两边对齐，别只改一边。
-export const VERSION = "3.11.0";
+export const VERSION = "3.12.0";
 const MAX_OUT = 50; // pairs/matches 最多回 50 条，100 条全同就是 4950 对，全塞回去 agent 上下文先爆了
 const MAX_TITLE = 255;      // Jira summary 上限就是 255
 const MAX_SUMMARY = 5000;   // description 里 summary 段的截断
@@ -2607,4 +2607,148 @@ export function exceptionRegister(rawInput = {}) {
     note: "the register is caller-supplied; this tool approves nothing. " +
       "expired acceptance does not cover a report, it goes back in the queue. " +
       "matching is reportId/jiraKey/issueKey or exact title, never fuzzy" };
+}
+
+// ---- 3.12: 多批趋势 + 老化 ----
+// compare-batches 是两批对打。老板问的是"这一个多月到底在
+// 变好还是变坏、哪几单老得不像话"，那得看一串快照。每批
+// 带自己的 asOf（不读时钟），先各自聚类去重再数，重复报告
+// 不许把趋势搅浑；相邻两批的 added/gone 直接复用 compare
+// 的匹配口径，不另发明一套。老化桶按 reportedAt 到该批
+// asOf 的天数算，没 reportedAt 就进 unknown，不猜。
+const AGE_BUCKETS = ["0-7", "8-30", "31-90", "91-180", "181+", "unknown"];
+function ageBucket(ageDays) {
+  if (ageDays === null) return "unknown";
+  return ageDays <= 7 ? "0-7" : ageDays <= 30 ? "8-30"
+    : ageDays <= 90 ? "31-90" : ageDays <= 180 ? "91-180" : "181+";
+}
+export function trendReport(rawInput = {}) {
+  const input = asObject(rawInput);
+  let snapshots = input.snapshots;
+  if (typeof snapshots === "string") {
+    try { snapshots = JSON.parse(snapshots); }
+    catch { throw new Error("snapshots must be a JSON array of {label, asOf, reports}"); }
+  }
+  if (!Array.isArray(snapshots))
+    throw new Error("trend-report: missing required field: snapshots " +
+      "(array of {label, asOf, reports}, oldest first)");
+  if (snapshots.length < 2)
+    throw new Error("trend-report: need at least 2 snapshots to call it a trend");
+  if (snapshots.length > 12)
+    throw new Error(`snapshots has ${snapshots.length} entries, max is 12 per call`);
+  const threshold = input.threshold === undefined || input.threshold === null ||
+    input.threshold === "" ? 0.4 : parseThreshold(input.threshold);
+  const warnings = [];
+  const series = [];
+  const parsed = snapshots.map((raw, i) => {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw))
+      throw new Error(`snapshots[${i}] must be an object {label, asOf, reports}`);
+    if (!hasField(raw, "asOf"))
+      throw new Error(`snapshots[${i}] missing asOf (each snapshot is judged at its own date; core never reads the clock)`);
+    const asOf = parseIsoDate(raw.asOf, `snapshots[${i}].asOf`);
+    if (!Array.isArray(raw.reports))
+      throw new Error(`snapshots[${i}].reports must be an array`);
+    const label = typeof raw.label === "string" && raw.label.trim()
+      ? truncate(raw.label.trim(), 60) : `snapshot-${i + 1}`;
+    return { label, asOf, reports: raw.reports };
+  });
+  const labels = parsed.map(s => s.label);
+  if (new Set(labels).size !== labels.length)
+    warnings.push("duplicate snapshot labels; steps are told apart by position, rename for a readable report");
+  for (let i = 1; i < parsed.length; i++)
+    if (parsed[i].asOf.time <= parsed[i - 1].asOf.time)
+      warnings.push(`snapshot "${parsed[i].label}" asOf ${parsed[i].asOf.day} is not after ` +
+        `"${parsed[i - 1].label}" ${parsed[i - 1].asOf.day}; series kept in caller order, ageing may look odd`);
+  let latestOldest = [];
+  for (const snap of parsed) {
+    const batch = triageBatch({ reports: snap.reports, asOf: snap.asOf.day });
+    const unique = uniqueQueue(batch);
+    const severity = Object.fromEntries(SEVERITIES.map(s => [s, 0]));
+    const sla = { overdue: 0, dueSoon: 0, onTrack: 0, unknown: 0 };
+    const aging = Object.fromEntries(AGE_BUCKETS.map(b => [b, 0]));
+    let futureDated = 0, staleOver90 = 0, critHighOver30 = 0;
+    const aged = [];
+    for (const q of unique) {
+      severity[q.severity]++;
+      if (!q.sla?.status) sla.unknown++;
+      else if (q.sla.status === "overdue") sla.overdue++;
+      else if (q.sla.status === "due-soon") sla.dueSoon++;
+      else sla.onTrack++;
+      const raw = snap.reports[q.index] || {};
+      let ageDays = null;
+      if (hasField(raw, "reportedAt")) {
+        try {
+          ageDays = Math.floor((snap.asOf.time -
+            parseIsoDate(raw.reportedAt, "reportedAt").time) / 86400000);
+        } catch { ageDays = null; } // 坏日期打分那步已经报错进 errors 了
+      }
+      if (ageDays !== null && ageDays < 0) { futureDated++; ageDays = null; }
+      aging[ageBucket(ageDays)]++;
+      if (ageDays !== null && ageDays > 90) staleOver90++;
+      if (ageDays !== null && ageDays > 30 &&
+          (q.severity === "Critical" || q.severity === "High"))
+        critHighOver30++;
+      if (ageDays !== null)
+        aged.push({ index: q.index, title: q.title, score: q.score,
+          severity: q.severity, ageDays,
+          reportedAt: parseIsoDate(raw.reportedAt, "reportedAt").day,
+          ...(q.sla?.status ? { slaStatus: q.sla.status } : {}) });
+    }
+    if (futureDated)
+      warnings.push(`snapshot "${snap.label}": ${futureDated} report(s) reported after its asOf, counted as unknown age`);
+    const avgScore = unique.length
+      ? Math.round(unique.reduce((a, q) => a + q.score, 0) / unique.length * 10) / 10
+      : null;
+    series.push({ label: snap.label, asOf: snap.asOf.day,
+      count: batch.count, uniqueCount: unique.length,
+      duplicatesCollapsed: batch.count - unique.length,
+      failed: batch.failed, dropped: batch.dropped,
+      severity, sla, aging, staleOver90, critHighOver30,
+      avgScore, maxScore: unique.length
+        ? Math.max(...unique.map(q => q.score)) : null });
+    latestOldest = aged.sort((a, b) => b.ageDays - a.ageDays ||
+      b.score - a.score || a.index - b.index).slice(0, 10);
+  }
+  const stepOf = (a, b) => {
+    const cmp = compareBatches({ before: parsed[a].reports,
+      after: parsed[b].reports, asOfBefore: parsed[a].asOf.day,
+      asOfAfter: parsed[b].asOf.day, threshold });
+    return { from: parsed[a].label, to: parsed[b].label,
+      added: cmp.net.added, gone: cmp.net.gone,
+      changed: cmp.net.changed, unchanged: cmp.net.unchanged,
+      uniqueDelta: cmp.net.uniqueDelta,
+      overdueDelta: series[b].sla.overdue - series[a].sla.overdue };
+  };
+  const steps = [];
+  for (let i = 1; i < parsed.length; i++) steps.push(stepOf(i - 1, i));
+  const first = series[0], last = series[series.length - 1];
+  const overall = { ...stepOf(0, parsed.length - 1),
+    severityDelta: Object.fromEntries(SEVERITIES.map(s =>
+      [s, last.severity[s] - first.severity[s]])),
+    avgScoreDelta: first.avgScore === null || last.avgScore === null
+      ? null : Math.round((last.avgScore - first.avgScore) * 10) / 10,
+    staleOver90Delta: last.staleOver90 - first.staleOver90,
+    oldestBucketDelta: last.aging["181+"] - first.aging["181+"] };
+  // 方向判定就四个信号，写死在明面上：唯一数、逾期数、平均分、
+  // 181+ 老化桶。涨算变坏、跌算变好，平的不算。不是什么模型，
+  // 就是把老板盯的那几个数摆一起数票。
+  const signals = [
+    ["uniqueCount", overall.uniqueDelta],
+    ["overdue", overall.overdueDelta],
+    ["avgScore", overall.avgScoreDelta],
+    ["aging181Plus", overall.oldestBucketDelta],
+  ].filter(([, d]) => d !== null && d !== 0)
+    .map(([name, d]) => ({ name, delta: d,
+      direction: d > 0 ? "worsening" : "improving" }));
+  const worsening = signals.filter(s => s.direction === "worsening").length;
+  const improving = signals.filter(s => s.direction === "improving").length;
+  const direction = worsening > improving ? "worsening"
+    : improving > worsening ? "improving"
+    : worsening ? "mixed" : "flat";
+  return { threshold, snapshots: series.length, series, steps, overall,
+    direction, signals, oldest: latestOldest, warnings,
+    note: "counts are unique bugs after duplicate clustering, per snapshot; " +
+      "gone = not in the later snapshot, not proof of a fix. direction is " +
+      "four named signals voting (unique/overdue/avgScore/181+ bucket), " +
+      "not a forecast" };
 }

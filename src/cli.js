@@ -3,7 +3,7 @@
 // 一份 reports.json 进来，队列出去。json 给脚本，md 贴周报，
 // csv 扔表格。零依赖，node 直接跑。
 import { readFileSync } from "node:fs";
-import { scoreVuln, triageBatch, compareBatches, importSarif, exportSarif, importCsv, exportJiraCsv, routeOwners, planFixSprint, exportReport, exceptionRegister } from "./lib/triage.js";
+import { scoreVuln, triageBatch, compareBatches, importSarif, exportSarif, importCsv, exportJiraCsv, routeOwners, planFixSprint, exportReport, exceptionRegister, trendReport } from "./lib/triage.js";
 
 const HELP = `vulntriage — score and rank Android vuln reports, locally
 
@@ -14,6 +14,7 @@ usage:
   vulntriage batch <after.json> --compare <before.json> [--format json|md|csv]
              [--as-of-before YYYY-MM-DD] [--as-of-after YYYY-MM-DD] [--threshold 0.4]
   vulntriage score <report.json|-> [--as-of YYYY-MM-DD]
+  vulntriage trend <snapshots.json|-> [--format json|md] [--threshold 0.4]
   vulntriage --help
 
 reports.json is a JSON array of reports (or {"reports": [...]}).
@@ -56,6 +57,10 @@ first, then score, what fits in N effort points (Critical 5,
 High 3, Medium 2, Low 1). --format report prints the markdown
 triage report (severity/SLA summary, queue, duplicates,
 missing fields) for Confluence or a Jira comment.
+trend takes [{"label":"week-48","asOf":"2026-11-25",
+"reports":[...]}, ...] oldest first (or {"snapshots":[...]}):
+unique/severity/SLA/ageing buckets per snapshot, added/gone
+per step, oldest in the latest, direction from four signals.
 - reads stdin. exit 0 ok, 1 bad input, 2 usage.
 `;
 
@@ -296,12 +301,34 @@ function exceptionMd(r) {
   return lines.join("\n") + "\n";
 }
 
+function trendMd(r) {
+  const lines = [`# trend: ${r.direction} over ${r.snapshots} snapshots ` +
+    `(unique ${r.overall.uniqueDelta >= 0 ? "+" : ""}${r.overall.uniqueDelta}, ` +
+    `added ${r.overall.added}, gone ${r.overall.gone})`, "",
+    "| Snapshot | As of | Unique | Critical | High | Overdue | Avg | 91-180d | 181+d | Unknown age |",
+    "|---|---|---|---|---|---|---|---|---|---|",
+    ...r.series.map(s => `| ${mdCell(s.label)} | ${s.asOf} | ${s.uniqueCount} | ` +
+      `${s.severity.Critical} | ${s.severity.High} | ${s.sla.overdue} | ` +
+      `${s.avgScore ?? "-"} | ${s.aging["91-180"]} | ${s.aging["181+"]} | ${s.aging.unknown} |`),
+    "", "## steps", "",
+    ...r.steps.map(s => `- ${mdCell(s.from)} -> ${mdCell(s.to)}: added ${s.added}, gone ${s.gone}, ` +
+      `changed ${s.changed}, unique ${s.uniqueDelta >= 0 ? "+" : ""}${s.uniqueDelta}`)];
+  if (r.oldest.length)
+    lines.push("", "## oldest in latest snapshot", "",
+      ...r.oldest.map(o => `- ${o.ageDays}d old, ${o.score} ${o.severity} #${o.index} ${mdCell(o.title)}`));
+  if (r.signals.length)
+    lines.push("", "signals: " + r.signals.map(s =>
+      `${s.name} ${s.delta >= 0 ? "+" : ""}${s.delta} (${s.direction})`).join(", "));
+  if (r.warnings.length) lines.push("", ...r.warnings.map(w => `- warning: ${mdCell(w)}`));
+  return lines.join("\n") + "\n";
+}
+
 const [cmd, ...rest] = process.argv.slice(2);
 if (!cmd || cmd === "--help" || cmd === "-h" || cmd === "help") {
   process.stdout.write(HELP);
   process.exit(cmd ? 0 : 2);
 }
-if (cmd !== "batch" && cmd !== "score") fail(`unknown command: ${cmd}\n\n${HELP}`, 2);
+if (cmd !== "batch" && cmd !== "score" && cmd !== "trend") fail(`unknown command: ${cmd}\n\n${HELP}`, 2);
 
 let file = null, asOf, format = "json", example = false;
 let compareFile = null, asOfBefore, asOfAfter, threshold, includeSuppressed = false;
@@ -334,6 +361,10 @@ if (!file && !example)
 if (!["json", "md", "csv", "sarif", "jira-csv", "report"].includes(format)) fail(`invalid --format: ${format} (json|md|csv|sarif|jira-csv|report)`, 2);
 if (cmd === "score" && format !== "json")
   fail("score only outputs json (batch --format sarif/jira-csv exports a batch)", 2);
+if (cmd === "trend" && !["json", "md"].includes(format))
+  fail("trend outputs json or md", 2);
+if (cmd === "trend" && asOf)
+  fail("trend snapshots carry their own asOf each, drop --as-of", 2);
 if (compareFile && cmd !== "batch") fail("--compare only works with batch", 2);
 if (includeSuppressed && cmd !== "batch") fail("--include-suppressed only works with batch (SARIF input)", 2);
 if ((format === "sarif" || format === "jira-csv" || format === "report" || ownersFile || capacity !== undefined || exceptionsFile) && compareFile)
@@ -354,8 +385,10 @@ if (exceptionsFile && !asOf)
   fail("--exceptions needs --as-of YYYY-MM-DD (expiry is judged against a date you pass, not the clock)", 2);
 if (capacity !== undefined && !(Number(capacity) > 0))
   fail(`invalid --capacity: ${capacity} (effort points, > 0)`, 2);
-if (!compareFile && (asOfBefore || asOfAfter || threshold !== undefined))
-  fail("--as-of-before/--as-of-after/--threshold need --compare", 2);
+if (!compareFile && cmd !== "trend" && (asOfBefore || asOfAfter || threshold !== undefined))
+  fail("--as-of-before/--as-of-after/--threshold need --compare (or trend for --threshold)", 2);
+if (cmd === "trend" && (asOfBefore || asOfAfter))
+  fail("--as-of-before/--as-of-after are --compare options, trend snapshots carry asOf", 2);
 if (threshold !== undefined && !Number.isFinite(Number(threshold)))
   fail(`invalid --threshold: ${threshold} (number 0-1)`, 2);
 if (file === "-" && compareFile === "-")
@@ -373,7 +406,16 @@ const isSarif = (d) => !!d && typeof d === "object" && !Array.isArray(d) &&
   Array.isArray(d.runs) &&
   ("version" in d || "$schema" in d || !!d.runs[0]?.tool || !!d.runs[0]?.results);
 try {
-  if (cmd === "score") {
+  if (cmd === "trend") {
+    const snapshots = Array.isArray(data) ? data : data?.snapshots;
+    if (!Array.isArray(snapshots))
+      fail("trend input must be a JSON array of {label, asOf, reports} snapshots, or {\"snapshots\": [...]}");
+    const out = trendReport({ snapshots,
+      ...(threshold !== undefined ? { threshold: Number(threshold) } : {}) });
+    process.stdout.write(format === "md" ? trendMd(out)
+      : JSON.stringify(out, null, 2) + "\n");
+    if (out.series.some(s => s.failed || s.dropped)) process.exit(1);
+  } else if (cmd === "score") {
     if (isSarif(data))
       fail("that is a SARIF log, not one report: use vulntriage batch <file.sarif>");
     if (data && typeof data.csv === "string")
