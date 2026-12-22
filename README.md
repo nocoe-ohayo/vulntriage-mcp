@@ -102,7 +102,7 @@ but honest: set is synthetic. i authored it. regression benchmark. not held-out 
 no Atlassian account need. Node.js ≥ 20.
 
 ```bash
-npm test            # 95 unit tests. CVSS vectors, handlers, MCP smoke, dedupe eval, CLI, fuzz
+npm test            # 101 unit tests. CVSS vectors, handlers, MCP smoke, dedupe eval, CLI, fuzz
 npm run demo        # 5 example reports, messy on purpose. score, dup check, queue, jira draft head
 npm run mcp:local   # stdio MCP server. point MCP client at it
 npm run eval:dedupe # precision/recall on 40 labelled pairs
@@ -115,14 +115,18 @@ name thing: Forge/Rovo tools use hyphens. `score-vuln`. that's Forge action-key 
 MCP is for agents. this one is for you. reports.json in, queue out.
 
 ```bash
+node src/cli.js batch --example --format md   # bundled demo reports, try it first
 node src/cli.js batch reports.json --as-of 2026-12-23 --format md
-node src/cli.js batch reports.json --format csv > queue.csv
+node src/cli.js batch inbox.jsonl --format csv > queue.csv
 cat reports.json | node src/cli.js batch -
 node src/cli.js score one-report.json
 ```
 
 json for scripts. md paste into weekly report. csv into spreadsheet.
+JSONL works too. one report per line, scanner-export style.
+one bad line? only that line fails, error says which line, rest still queue.
 one bad report in the batch? queue still prints, exit code 1, script notices.
+non-report junk in the array counts as dropped, same exit code, md says how many.
 `--as-of` is the date you judge SLA against. core never reads the clock
 itself. same input, same output, tomorrow too.
 
@@ -171,7 +175,7 @@ then Jira: Ask Rovo → Create agent → Add tools → Connected apps → VulnTr
 
 ask same thing: *"Score this report: exported ContactsProvider, no permission guard, high impact, functional exploit."*
 
-version: `package.json` is 3.4.0 now, local build with `map-cwe` + CLI. deployed Forge version is still 3.2.1, 7-tool build, until next `forge deploy`. Forge assigns own deployment version every `forge deploy`. console may show newer number after redeploy, until package.json bump. `manifest.yml` tool surface is source of truth.
+version: `package.json` is 3.5.0 now, local build with `map-cwe` + CLI. deployed Forge version is still 3.2.1, 7-tool build, until next `forge deploy`. Forge assigns own deployment version every `forge deploy`. console may show newer number after redeploy, until package.json bump. `manifest.yml` tool surface is source of truth.
 
 ## limits, say it straight
 

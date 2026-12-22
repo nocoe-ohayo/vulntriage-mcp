@@ -8,11 +8,15 @@ import { scoreVuln, triageBatch } from "./lib/triage.js";
 const HELP = `vulntriage — score and rank Android vuln reports, locally
 
 usage:
-  vulntriage batch <reports.json|-> [--as-of YYYY-MM-DD] [--format json|md|csv]
+  vulntriage batch <reports.json|reports.jsonl|-> [--as-of YYYY-MM-DD] [--format json|md|csv]
+  vulntriage batch --example [--as-of YYYY-MM-DD] [--format json|md|csv]
   vulntriage score <report.json|-> [--as-of YYYY-MM-DD]
   vulntriage --help
 
 reports.json is a JSON array of reports (or {"reports": [...]}).
+JSONL works too: one report object per line, a bad line only
+fails itself, the rest of the queue still comes out.
+--example runs the bundled demo reports, no file to hunt for.
 - reads stdin. exit 0 ok, 1 bad input, 2 usage.
 `;
 
@@ -26,13 +30,51 @@ function readInput(path) {
   try {
     text = path === "-" ? readFileSync(0, "utf8") : readFileSync(path, "utf8");
   } catch (e) {
-    fail(`cannot read ${path}: ${e.message}`);
+    // 路径打错是最常见的，别只甩个 ENOENT 就完事
+    fail(`cannot read ${path}: ${e.message}` +
+      (e.code === "ENOENT" ? "\ncheck the path, or try: vulntriage batch --example" : ""));
   }
   // 文件别太离谱。batch 上限 100 条，正常文件到不了 5MB，
   // 超了多半是拿错文件了，早报错比解析半天强。
   if (text.length > 5 * 1024 * 1024) fail("input over 5MB, wrong file?");
-  try { return JSON.parse(text); }
-  catch (e) { fail(`invalid JSON: ${e.message}`); }
+  return parseInput(text, path);
+}
+
+// 两种吃法：整份 JSON（数组 / {"reports":[...]}），或者 JSONL
+// 一行一条。扫描器/收件箱导出来经常是 JSONL，以前整份 parse
+// 一行坏全批陪葬。现在坏行单独进 errors（带行号），好行照常排。
+// .jsonl/.ndjson 后缀强制按行读，单行文件也不会被当成单个对象拒掉。
+function parseInput(text, path) {
+  const forceJsonl = /\.(jsonl|ndjson)$/i.test(path || "");
+  let jsonErr = null;
+  if (!forceJsonl) {
+    try { return { data: JSON.parse(text), lineErrors: [], indexMap: null }; }
+    catch (e) { jsonErr = e; }
+  }
+  const reports = [], lineErrors = [], indexMap = [];
+  text.split(/\r?\n/).forEach((line, i) => {
+    if (!line.trim()) return; // 空行跳过，行号照实算，方便回去找
+    let v;
+    try { v = JSON.parse(line); }
+    catch (e) {
+      lineErrors.push({ index: i, title: `(line ${i + 1})`,
+        error: `invalid JSON on line ${i + 1}: ${e.message}` });
+      return;
+    }
+    if (!v || typeof v !== "object" || Array.isArray(v)) {
+      lineErrors.push({ index: i, title: `(line ${i + 1})`,
+        error: `line ${i + 1} is not a report object` });
+      return;
+    }
+    indexMap.push(i);
+    reports.push(v);
+  });
+  // 一行好报告都没有、又不是明说 .jsonl 的，那多半就是 JSON 写坏了，
+  // 把原来的 parse 错误报出来，别假装是空批。
+  if (!reports.length && !forceJsonl)
+    fail(`invalid JSON: ${jsonErr.message}\n` +
+      "expected a JSON array, {\"reports\": [...]}, or JSONL (one report object per line)");
+  return { data: reports, lineErrors, indexMap };
 }
 
 // csv 字段带逗号/引号/换行要转义，不然表格直接错列。
@@ -50,7 +92,9 @@ function batchMd(r) {
     "",
     `severity: ${Object.entries(r.summary).map(([k, v]) => `${k} ${v}`).join(", ") || "none"}` +
       ` | SLA overdue ${r.slaSummary.overdue}, due soon ${r.slaSummary.dueSoon}, on track ${r.slaSummary.onTrack}, unknown ${r.slaSummary.unknown}` +
-      (r.totalDuplicates ? ` | duplicate pairs ${r.totalDuplicates} in ${r.clusters.length} cluster(s)` : ""),
+      (r.totalDuplicates ? ` | duplicate pairs ${r.totalDuplicates} in ${r.clusters.length} cluster(s)` : "") +
+      (r.failed ? ` | failed ${r.failed}` : "") +
+      (r.dropped ? ` | dropped ${r.dropped} non-report entr${r.dropped === 1 ? "y" : "ies"}` : ""),
     "",
     "| # | score | severity | CVSS 3.1 | SLA due | status | title |",
     "|---|---|---|---|---|---|---|",
@@ -80,35 +124,67 @@ if (!cmd || cmd === "--help" || cmd === "-h" || cmd === "help") {
 }
 if (cmd !== "batch" && cmd !== "score") fail(`unknown command: ${cmd}\n\n${HELP}`, 2);
 
-let file = null, asOf, format = "json";
+let file = null, asOf, format = "json", example = false;
 for (let i = 0; i < rest.length; i++) {
   const a = rest[i];
   if (a === "--as-of") asOf = rest[++i] ?? fail("--as-of needs a date", 2);
   else if (a === "--format") format = rest[++i] ?? fail("--format needs json|md|csv", 2);
+  else if (a === "--example") example = true;
   else if (a.startsWith("--")) fail(`unknown option: ${a}`, 2);
   else if (!file) file = a;
   else fail(`unexpected argument: ${a}`, 2);
 }
-if (!file) fail(`${cmd} needs a file (or - for stdin)`, 2);
+if (example && cmd !== "batch") fail("--example only works with batch", 2);
+if (example && file) fail("--example takes no file, drop one of them", 2);
+if (!file && !example)
+  fail(`${cmd} needs a file (or - for stdin${cmd === "batch" ? ", or --example" : ""})`, 2);
 if (!["json", "md", "csv"].includes(format)) fail(`invalid --format: ${format} (json|md|csv)`, 2);
 if (cmd === "score" && format !== "json") fail("score only outputs json", 2);
 
-const data = readInput(file);
+// --example 就是 demo 那 5 份乱报告。第一次用的人不用先找文件、
+// 不用自己编数据，跑一遍就知道队列长啥样。
+const input = example
+  ? parseInput(readFileSync(new URL("../demo/reports.json", import.meta.url), "utf8"), "demo/reports.json")
+  : readInput(file);
+const { data, lineErrors, indexMap } = input;
 try {
   if (cmd === "score") {
     if (!data || typeof data !== "object" || Array.isArray(data))
-      fail("score input must be one report object");
+      fail("score input must be one report object (batch takes an array / JSONL)");
     const out = scoreVuln(asOf && data.asOf === undefined ? { ...data, asOf } : data);
     process.stdout.write(JSON.stringify(out, null, 2) + "\n");
   } else {
     const reports = Array.isArray(data) ? data : data?.reports;
-    if (!Array.isArray(reports)) fail("batch input must be a JSON array or {\"reports\": [...]}");
+    if (!Array.isArray(reports))
+      fail("batch input must be a JSON array, {\"reports\": [...]}, or JSONL " +
+        "(one report object per line; name it .jsonl if it has just one line). " +
+        "single report? use: vulntriage score <file>");
     const out = triageBatch({ reports, ...(asOf ? { asOf } : {}) });
+    if (indexMap) {
+      // JSONL 时 index 要指回原文件行号，不然报错说 #1 你回去找不到。
+      // 队列/查重/簇里的下标一起映射，别只改一半。
+      const remap = (i) => indexMap[i] ?? i;
+      for (const q of out.queue) q.index = remap(q.index);
+      for (const e of out.errors) e.index = remap(e.index);
+      for (const d of out.duplicates) { d.a.index = remap(d.a.index); d.b.index = remap(d.b.index); }
+      for (const c of out.clusters) {
+        c.members = c.members.map(remap).sort((a, b) => a - b);
+        c.representative = remap(c.representative);
+      }
+      out.errors = [...out.errors, ...lineErrors].sort((a, b) => a.index - b.index);
+      out.failed = out.errors.length;
+      out.inputFormat = "jsonl";
+    }
     process.stdout.write(format === "md" ? batchMd(out)
       : format === "csv" ? batchCsv(out)
       : JSON.stringify(out, null, 2) + "\n");
-    // 有条目没打上分，退出码给 1，脚本能感知。输出照常给。
-    if (out.failed) process.exit(1);
+    // csv 里塞不下失败清单，走 stderr 提一句，别污染表格本身
+    if (format === "csv" && (out.failed || out.dropped))
+      process.stderr.write(`vulntriage: ${out.failed} report(s) failed to score, ` +
+        `${out.dropped} non-report entries dropped (rerun with --format json for details)\n`);
+    // 有条目没打上分（或压根不是报告被丢了），退出码给 1，
+    // 脚本能感知。输出照常给。
+    if (out.failed || out.dropped) process.exit(1);
   }
 } catch (e) {
   fail(String(e?.message || e));

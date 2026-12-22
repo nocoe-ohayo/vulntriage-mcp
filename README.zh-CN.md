@@ -114,7 +114,7 @@ en–en、zh–zh、zh–en。难负例在里面。
 不需要 Atlassian 账号。Node.js ≥ 20。
 
 ```bash
-npm test            # 95 个单元测试。CVSS 向量、handler、MCP 冒烟、查重 eval、CLI、模糊输入
+npm test            # 101 个单元测试。CVSS 向量、handler、MCP 冒烟、查重 eval、CLI、模糊输入
 npm run demo        # 5 份示例报告，故意乱的。打分、查重、队列、jira 草稿头
 npm run mcp:local   # stdio MCP server。把 MCP 客户端指过来
 npm run eval:dedupe # 40 对标注的 precision/recall
@@ -129,14 +129,18 @@ npm run eval:dedupe # 40 对标注的 precision/recall
 MCP 是给 agent 的。这个是给你的。reports.json 进，队列出。
 
 ```bash
+node src/cli.js batch --example --format md   # 自带示例报告，先跑这个
 node src/cli.js batch reports.json --as-of 2026-12-23 --format md
-node src/cli.js batch reports.json --format csv > queue.csv
+node src/cli.js batch inbox.jsonl --format csv > queue.csv
 cat reports.json | node src/cli.js batch -
 node src/cli.js score one-report.json
 ```
 
 json 给脚本。md 贴周报。csv 扔表格。
+JSONL 也吃。一行一条，扫描器导出来就长这样。
+一行坏了？只坏那一行，报错带行号，剩下的照常排队。
 批里有一条脏数据？队列照常出，退出码 1，脚本能感知。
+数组里混了非报告的垃圾算 dropped，同样退出码 1，md 里写明几条。
 `--as-of` 是你判 SLA 逾期用的日期。核心自己从不读时钟。
 同样的输入，明天跑还是同样的结果。
 
@@ -197,7 +201,7 @@ forge install --site <your-site>.atlassian.net --product Jira -e production
 
 问同样的事：*"Score this report: exported ContactsProvider, no permission guard, high impact, functional exploit."*
 
-版本：`package.json` 现在 3.4.0，本地版加了 `map-cwe` 和 CLI。线上 Forge 还是 3.2.1 的 7 工具版，下次 `forge deploy` 才上去。
+版本：`package.json` 现在 3.5.0，本地版加了 `map-cwe` 和 CLI。线上 Forge 还是 3.2.1 的 7 工具版，下次 `forge deploy` 才上去。
 跟部署的 Forge 版本走，7 工具构建。Forge 每次 `forge deploy`
 分配自己的部署版本号。重新部署后 console 可能显示更新的
 数字，直到 package.json 升。`manifest.yml` 的工具面是事实来源。
