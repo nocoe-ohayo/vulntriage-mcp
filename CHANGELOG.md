@@ -1,5 +1,22 @@
 # changelog
 
+## 3.15.0
+
+- 21st tool `component-risk`: the queue ranks reports, this
+  ranks where they live. unique reports grouped by the
+  component string exactly as written (two spellings, two
+  rows, no silent merging), severity mix, max/average
+  score, top report, oldest reportedAt, overdue/due-soon
+  when `asOf` is given and null (not zero) when it is not.
+  no-component reports get their own row instead of being
+  spread over real ones, class rollup included, `topN`
+  default 10. ranked by max score, then overdue, count, avg
+- cli: `batch reports.json --component-risk [--as-of
+  YYYY-MM-DD] [--top N]` (json/md)
+- deployed Forge is still 3.2.1 (7 tools), this is local
+  until the next `forge deploy`
+- 211 tests
+
 ## 3.14.0
 
 - 20th tool `sla-forecast`: the queue says what is overdue

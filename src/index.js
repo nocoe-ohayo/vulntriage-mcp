@@ -22,6 +22,7 @@ export const exceptionRegisterAction = handlers.exceptionRegisterAction;
 export const trendReportAction = handlers.trendReportAction;
 export const triageQualityAction = handlers.triageQualityAction;
 export const slaForecastAction = handlers.slaForecastAction;
+export const componentRiskAction = handlers.componentRiskAction;
 
 export async function generateJiraIssueAction(payload) {
   return handlers.generateJiraIssueAction(payload, (body) =>

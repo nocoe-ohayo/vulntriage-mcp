@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // 本地 stdio 版 MCP，没有 Atlassian 站点也能试。
-// 工具列表跟 manifest 里那 20 个保持一致，加工具记得两边都加。
-import { scoreVuln, classifyComponent, suggestRemediation, generateJiraIssue, triageBatch, exportCvss, findDuplicates, mapCwe, compareBatches, importSarif, exportSarif, importCsv, exportJiraCsv, routeOwners, planFixSprint, exportReport, exceptionRegister, trendReport, triageQuality, slaForecast, VERSION } from "./lib/triage.js";
+// 工具列表跟 manifest 里那 21 个保持一致，加工具记得两边都加。
+import { scoreVuln, classifyComponent, suggestRemediation, generateJiraIssue, triageBatch, exportCvss, findDuplicates, mapCwe, compareBatches, importSarif, exportSarif, importCsv, exportJiraCsv, routeOwners, planFixSprint, exportReport, exceptionRegister, trendReport, triageQuality, slaForecast, componentRisk, VERSION } from "./lib/triage.js";
 
 // inputSchema 以前是空 object，客户端根本不知道该传什么。
 // 字段跟 manifest 的 inputs 对齐，枚举写进 schema 让客户端先拦一层。
@@ -195,6 +195,16 @@ const TOOLS = {
       horizonDays: { type: "number", minimum: 0, maximum: 365,
         description: "Forecast window in days, default 30" } },
       ["reports", "asOf"]) },
+  component_risk: { fn: componentRisk, required: ["reports"],
+    description: "Rank components by unique reports on them: unique count, severity mix, max/avg score, top report, oldest reportedAt, overdue when asOf given (null not zero when not). Exact component string grouping, duplicates collapsed, class rollup included",
+    inputSchema: schema({
+      reports: { anyOf: [
+        { type: "array", maxItems: 100, items: { type: "object", properties: reportProps } },
+        { type: "string", description: "JSON array as string (same as Forge action)" }] },
+      asOf: str("ISO date to judge overdue/due-soon against (omitted = not judged)"),
+      topN: { type: "number", minimum: 1, maximum: 50,
+        description: "Components to return, default 10" } },
+      ["reports"]) },
 };
 // 字符串形式的 reports/candidates/report 跟 Forge handler 一样兜底解析。
 // 解析失败就报错，别静默空批（跟 handler 那边一个口径）。
@@ -208,7 +218,7 @@ function normalizeArgs(name, args) {
       : a[key] && typeof a[key] === "object" && !Array.isArray(a[key]);
     if (!ok) throw new Error(`${key} must be a JSON ${kind}`);
   };
-  if (["triage_batch", "export_sarif", "export_jira_csv", "route_owners", "plan_fix_sprint", "export_report", "exception_register", "triage_quality", "sla_forecast"].includes(name)) parse("reports", "array");
+  if (["triage_batch", "export_sarif", "export_jira_csv", "route_owners", "plan_fix_sprint", "export_report", "exception_register", "triage_quality", "sla_forecast", "component_risk"].includes(name)) parse("reports", "array");
   if (name === "route_owners") parse("owners", "object");
   if (name === "exception_register") parse("exceptions", "array");
   if (name === "trend_report") parse("snapshots", "array");

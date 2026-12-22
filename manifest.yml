@@ -23,6 +23,7 @@ modules:
         - trend-report
         - triage-quality
         - sla-forecast
+        - component-risk
   action:
     - key: score-vuln
       name: Score Android vulnerability
@@ -356,6 +357,22 @@ modules:
         reports: { title: Reports JSON array as string, type: string, required: true, description: "JSON array of reports as a string" }
         asOf: { title: As-of date (ISO, required), type: string, required: true, description: "ISO date to forecast from, e.g. 2026-12-23; core never reads the clock" }
         horizonDays: { title: Horizon in days, type: number, required: false, description: "Forecast window in days, default 30, max 365" }
+    - key: component-risk
+      name: Component risk ranking
+      function: componentRiskFn
+      actionVerb: GET
+      description: >
+        Rank components by the unique reports sitting on them:
+        unique count, reports incl. duplicates, severity mix,
+        max/average score, top report, oldest reportedAt, and
+        overdue/due-soon when asOf is given (null, not zero,
+        when it is not). Grouped by the component string exactly
+        as written; no-component reports get their own row.
+        Also rolls up by component class. topN default 10.
+      inputs:
+        reports: { title: Reports JSON array as string, type: string, required: true, description: "JSON array of reports as a string" }
+        asOf: { title: As-of date (ISO, for SLA status), type: string, required: false, description: "ISO date to judge overdue/due-soon against, e.g. 2026-12-23; omitted means not judged" }
+        topN: { title: Components to return, type: number, required: false, description: "How many components to return, default 10, max 50" }
   function:
     - key: scoreVulnFn
       handler: index.scoreVulnAction
@@ -397,6 +414,8 @@ modules:
       handler: index.triageQualityAction
     - key: forecastFn
       handler: index.slaForecastAction
+    - key: componentRiskFn
+      handler: index.componentRiskAction
 permissions:
   # 只建单、从不读单，write 就够了（以前还带 read，权限过宽）
   scopes:

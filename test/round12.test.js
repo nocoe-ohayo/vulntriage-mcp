@@ -117,7 +117,7 @@ test("handlers: required fields enforced, JSON strings parsed", async () => {
   assert.match(rep.markdown, /# Vuln triage report/);
 });
 
-test("manifest: 20 tools wired, inputs <=10 with descriptions", () => {
+test("manifest: 21 tools wired, inputs <=10 with descriptions", () => {
   const yml = readFileSync(new URL("../manifest.yml", import.meta.url), "utf8");
   for (const key of ["route-owners", "plan-fix-sprint", "export-report"])
     assert.ok(yml.includes(`- ${key}`), key);
@@ -167,7 +167,7 @@ test("local MCP: new tools listed and callable", () => {
   assert.equal(res.status, 0, res.stderr);
   const replies = res.stdout.trim().split("\n").map(l => JSON.parse(l));
   const names = replies[0].result.tools.map(t => t.name);
-  assert.equal(names.length, 20);
+  assert.equal(names.length, 21);
   for (const n of ["route_owners", "plan_fix_sprint", "export_report"])
     assert.ok(names.includes(n), n);
   assert.match(replies[1].result.content[0].text, /"selectedCount"/);

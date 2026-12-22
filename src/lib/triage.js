@@ -10,7 +10,7 @@ const EXPLOITABILITY = { theoretical: 0.3, poc: 0.6, functional: 0.85, weaponize
 export const MAX_BATCH = 100;
 // SARIF driver / MCP serverInfo 报的版本，跟 package.json 一起 bump，
 // test 里盯着两边对齐，别只改一边。
-export const VERSION = "3.14.0";
+export const VERSION = "3.15.0";
 const MAX_OUT = 50; // pairs/matches 最多回 50 条，100 条全同就是 4950 对，全塞回去 agent 上下文先爆了
 const MAX_TITLE = 255;      // Jira summary 上限就是 255
 const MAX_SUMMARY = 5000;   // description 里 summary 段的截断
@@ -2996,4 +2996,103 @@ export function slaForecast(rawInput = {}) {
     note: "forecast assumes nothing gets fixed or closed before the " +
       "horizon date. duplicates are collapsed to unique reports; " +
       "reports without reportedAt land in unknown, not in safe" };
+}
+
+// ---- 3.15: 组件风险榜 ----
+// 队列是按单排的。修的时候问的是另一个问题：哪个组件
+// 身上洞最多、最狠，先重构哪个。这里按组件名原样分组
+// （写两种拼法就是两行，不替你合并），唯一洞计数，
+// 重复报告折进代表那行。排名先看最高分，再看逾期数、
+// 洞数、平均分，规则摆明面上。没给 asOf 就不判逾期，
+// overdue 给 null 不给 0，0 会被看成"没逾期"。
+export function componentRisk(rawInput = {}) {
+  const input = asObject(rawInput);
+  const topN = hasField(input, "topN")
+    ? parseCount(input.topN, "topN") : 10;
+  if (!Number.isInteger(topN) || topN < 1 || topN > 50)
+    throw new Error(`invalid topN: ${echo(input.topN)} (expected integer 1-50)`);
+  const judged = hasField(input, "asOf");
+  const batch = batchOf(input, "component-risk");
+  const unique = uniqueQueue(batch);
+  const rawReports = Array.isArray(input.reports) ? input.reports : [];
+  const groups = new Map();
+  const classGroups = new Map();
+  const blank = () => Object.fromEntries(SEVERITIES.map(s => [s, 0]));
+  for (const q of unique) {
+    const raw = rawReports[q.index] || {};
+    const component = typeof raw.component === "string" && raw.component.trim()
+      ? truncate(raw.component.trim(), MAX_COMPONENT) : "(no component)";
+    if (!groups.has(component))
+      groups.set(component, { component, classes: new Set(),
+        uniqueCount: 0, reports: 0, severity: blank(),
+        overdue: judged ? 0 : null, dueSoon: judged ? 0 : null,
+        maxScore: 0, scoreSum: 0, top: null, oldestReportedAt: null,
+        indices: [] });
+    const g = groups.get(component);
+    g.classes.add(q.componentClass);
+    g.uniqueCount++;
+    g.reports += 1 + q.duplicateIndices.length;
+    g.severity[q.severity]++;
+    if (judged && q.sla?.status === "overdue") g.overdue++;
+    if (judged && q.sla?.status === "due-soon") g.dueSoon++;
+    g.maxScore = Math.max(g.maxScore, q.score);
+    g.scoreSum += q.score;
+    if (!g.top || q.score > g.top.score)
+      g.top = { index: q.index, title: q.title, score: q.score,
+        severity: q.severity };
+    if (hasField(raw, "reportedAt")) {
+      try {
+        const day = parseIsoDate(raw.reportedAt, "reportedAt").day;
+        if (!g.oldestReportedAt || day < g.oldestReportedAt)
+          g.oldestReportedAt = day;
+      } catch { /* 坏日期打分那步已经进 errors 了 */ }
+    }
+    g.indices.push(q.index);
+    if (!classGroups.has(q.componentClass))
+      classGroups.set(q.componentClass, { componentClass: q.componentClass,
+        uniqueCount: 0, severity: blank(), maxScore: 0,
+        overdue: judged ? 0 : null });
+    const c = classGroups.get(q.componentClass);
+    c.uniqueCount++;
+    c.severity[q.severity]++;
+    c.maxScore = Math.max(c.maxScore, q.score);
+    if (judged && q.sla?.status === "overdue") c.overdue++;
+  }
+  const rank = (a, b) => b.maxScore - a.maxScore ||
+    (b.overdue ?? 0) - (a.overdue ?? 0) ||
+    b.uniqueCount - a.uniqueCount;
+  const components = [...groups.values()].map(g => ({
+    component: g.component, classes: [...g.classes].sort(),
+    uniqueCount: g.uniqueCount, reports: g.reports,
+    severity: g.severity, overdue: g.overdue, dueSoon: g.dueSoon,
+    maxScore: g.maxScore,
+    avgScore: Math.round(g.scoreSum / g.uniqueCount * 10) / 10,
+    top: g.top, oldestReportedAt: g.oldestReportedAt,
+    indices: g.indices.sort((a, b) => a - b),
+  })).sort((a, b) => rank(a, b) || b.avgScore - a.avgScore ||
+    a.component.localeCompare(b.component));
+  const byClass = [...classGroups.values()]
+    .sort((a, b) => rank(a, b) ||
+      a.componentClass.localeCompare(b.componentClass));
+  const unknown = groups.get("(no component)")?.uniqueCount || 0;
+  const warnings = [];
+  if (unknown)
+    warnings.push(`${unknown} unique report(s) name no component; ` +
+      "they sit in the (no component) row, not spread over real ones");
+  if (!judged)
+    warnings.push("no asOf given, so overdue/dueSoon are null (not judged), not zero");
+  return { ...(judged ? { asOf: parseIsoDate(input.asOf, "asOf").day } : {}),
+    topN,
+    summary: { uniqueReports: unique.length,
+      components: components.length,
+      shown: Math.min(topN, components.length),
+      unknownComponent: unknown,
+      overdue: judged
+        ? components.reduce((a, g) => a + g.overdue, 0) : null },
+    components: components.slice(0, topN), byClass, warnings,
+    failed: batch.failed, dropped: batch.dropped,
+    note: "grouped by the component string exactly as written; " +
+      "two spellings of one component are two rows. duplicates " +
+      "collapse into their representative's component. ranked by " +
+      "max score, then overdue, unique count, average score" };
 }
