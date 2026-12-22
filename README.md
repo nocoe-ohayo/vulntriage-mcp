@@ -49,11 +49,11 @@ Forge `rovo:mcp` module. 8 tools.
 
 | Tool | what it do |
 |---|---|
-| `score-vuln` | 0–100 score. severity capped at impact tier. SLA days, due date if `reportedAt` given. CWE candidates inside. bounty band (rough). per-factor rationale. consistency warnings. CVSS 3.1 + 4.0 inside |
+| `score-vuln` | 0–100 score. severity capped at impact tier. SLA days, due date if `reportedAt` given, overdue status if `asOf` given. completeness says which fields ate defaults. CWE candidates inside. bounty band (rough). per-factor rationale. consistency warnings. CVSS 3.1 + 4.0 inside |
 | `classify-component` | component -> attack surface class. provider, deeplink/WebView, installer/OTA, TEE, native, that kind |
 | `suggest-remediation` | fix steps for that class. plus verification checklist |
 | `generate-jira-issue` | Jira Bug draft, ready to file. only creates if `create=true` + project key. explicit |
-| `triage-batch` | batch of reports in. ranked queue out. duplicates flagged and clustered, representative picked, unique count given |
+| `triage-batch` | batch of reports in. ranked queue out. duplicates flagged and clustered, representative picked, unique count given. `asOf` date in, SLA overdue/due-soon summary out |
 | `export-cvss` | CVSS 3.1 or 4.0. derive metrics from triage fields, with rationale. override any metric. or give it a vector, it scores it. version auto-detect |
 | `find-duplicates` | duplicate check. token similarity + bilingual zh/en concept similarity. shows shared terms/concepts. no embeddings |
 | `map-cwe` | CWE candidates + OWASP MASVS controls from component class and report keywords. rationale + confidence each. candidates, not verdict |
@@ -102,13 +102,29 @@ but honest: set is synthetic. i authored it. regression benchmark. not held-out 
 no Atlassian account need. Node.js ≥ 20.
 
 ```bash
-npm test            # 88 unit tests. CVSS vectors, handlers, MCP smoke, dedupe eval
+npm test            # 95 unit tests. CVSS vectors, handlers, MCP smoke, dedupe eval, CLI, fuzz
 npm run demo        # 5 example reports, messy on purpose. score, dup check, queue, jira draft head
 npm run mcp:local   # stdio MCP server. point MCP client at it
 npm run eval:dedupe # precision/recall on 40 labelled pairs
 ```
 
 name thing: Forge/Rovo tools use hyphens. `score-vuln`. that's Forge action-key style. local MCP use underscores. `score_vuln`. normal MCP convention. same 8 tools. same functions. spelling different only.
+
+## command line, for humans
+
+MCP is for agents. this one is for you. reports.json in, queue out.
+
+```bash
+node src/cli.js batch reports.json --as-of 2026-12-23 --format md
+node src/cli.js batch reports.json --format csv > queue.csv
+cat reports.json | node src/cli.js batch -
+node src/cli.js score one-report.json
+```
+
+json for scripts. md paste into weekly report. csv into spreadsheet.
+one bad report in the batch? queue still prints, exit code 1, script notices.
+`--as-of` is the date you judge SLA against. core never reads the clock
+itself. same input, same output, tomorrow too.
 
 ## Claude / Cursor, local MCP
 
@@ -155,7 +171,7 @@ then Jira: Ask Rovo → Create agent → Add tools → Connected apps → VulnTr
 
 ask same thing: *"Score this report: exported ContactsProvider, no permission guard, high impact, functional exploit."*
 
-version: `package.json` is 3.3.0 now, local build with `map-cwe`. deployed Forge version is still 3.2.1, 7-tool build, until next `forge deploy`. Forge assigns own deployment version every `forge deploy`. console may show newer number after redeploy, until package.json bump. `manifest.yml` tool surface is source of truth.
+version: `package.json` is 3.4.0 now, local build with `map-cwe` + CLI. deployed Forge version is still 3.2.1, 7-tool build, until next `forge deploy`. Forge assigns own deployment version every `forge deploy`. console may show newer number after redeploy, until package.json bump. `manifest.yml` tool surface is source of truth.
 
 ## limits, say it straight
 
@@ -172,11 +188,12 @@ Forge manifest inputs trimmed on purpose. more than 10 inputs, action rejected. 
 ## code layout
 
 ```
-manifest.yml        rovo:mcp module + 7 actions, write-only jira-work scope
+manifest.yml        rovo:mcp module + 8 actions, write-only jira-work scope
 src/index.js        Forge entry. wires real Jira create into handlers
 src/handlers.js     handler logic. JSON-string fallbacks, draft-vs-create gate
 src/lib/triage.js   pure core. scoring/CVSS/duplicate/remediation. no I/O
 src/mcp-local.js    stdio MCP server. same tools, local
+src/cli.js          command line for humans. batch in, queue out
 demo/               example inbox reports + demo runner
 eval/               labelled dedupe pairs (40) + precision/recall runner
 test/               node:test tests. core + handlers + manifest consistency
@@ -188,5 +205,5 @@ privacy: no personal data collected, stored, sent. [PRIVACY.md](PRIVACY.md). ter
 
 ## other stuff i made
 
-[metaxray](https://github.com/nocoe-ohayo/metaxray) image metadata check/scrub in browser, nothing uploaded. [cn-sdk-atlas](https://github.com/nocoe-ohayo/cn-sdk-atlas) chinese android SDK fingerprints, 63 so far. [apkhawk](https://github.com/nocoe-ohayo/apkhawk) APK scanner CLI, 41 rules, SARIF. [android-vuln-hunter-skills](https://github.com/nocoe-ohayo/android-vuln-hunter-skills) 16 agent skills for auditing APKs. vulntriage-mcp is this one.
+[metaxray](https://github.com/nocoe-ohayo/metaxray) image metadata check/scrub in browser, nothing uploaded. [cn-sdk-atlas](https://github.com/nocoe-ohayo/cn-sdk-atlas) chinese android SDK fingerprints, 63 so far. [apkhawk](https://github.com/nocoe-ohayo/apkhawk) APK scanner CLI, 57 rules, SARIF. [android-vuln-hunter-skills](https://github.com/nocoe-ohayo/android-vuln-hunter-skills) 19 agent skills for auditing APKs. vulntriage-mcp is this one.
 

@@ -33,7 +33,7 @@ const TOOLS = {
   generate_jira_issue: { fn: generateJiraIssue, required: ["title"], description: "Draft a Jira issue from a vuln report (draft only locally; create:true is ignored)",
     inputSchema: schema({ ...reportProps, issuetype: str("Jira issue type, default Bug") }, ["title"]) },
   triage_batch: { fn: triageBatch, required: ["reports"], description: "Score and rank a batch of reports, flagging likely duplicates",
-    inputSchema: schema({ reports: { anyOf: [
+    inputSchema: schema({ asOf: str("ISO date to judge SLA overdue/due-soon against"), reports: { anyOf: [
       { type: "array", maxItems: 100, items: { type: "object", properties: reportProps } },
       { type: "string", description: "JSON array as string (same as Forge action)" }] } }, ["reports"]) },
   export_cvss: { fn: exportCvss, description: "Export CVSS 3.1 or 4.0 vector + base score (derive from triage fields or score a supplied vector)",
@@ -99,7 +99,7 @@ function handleLine(line) {
   const reply = (result) => send({ jsonrpc: "2.0", id: msg.id ?? null, result });
   const replyError = (code, message) =>
     send({ jsonrpc: "2.0", id: msg.id ?? null, error: { code, message } });
-  if (msg.method === "initialize") return reply({ protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "vulntriage-mcp", version: "3.3.0" } });
+  if (msg.method === "initialize") return reply({ protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "vulntriage-mcp", version: "3.4.0" } });
   if (msg.method === "ping") return reply({});
   if (msg.method === "tools/list") return reply({ tools: Object.entries(TOOLS).map(([name, t]) =>
     ({ name, description: t.description, inputSchema: t.inputSchema })) });

@@ -1,20 +1,24 @@
 {
-  "dependencies": {
-    "@forge/api": "^8.6.1"
-  },
+  "name": "vulntriage-mcp",
+  "version": "3.4.0",
   "description": "vuln triage tools for rovo agents (forge mcp), my codegeist entry",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
   "engines": {
     "node": ">=20"
   },
-  "name": "vulntriage-mcp",
-  "private": true,
+  "bin": {
+    "vulntriage": "src/cli.js"
+  },
   "scripts": {
     "demo": "node demo/demo.js",
     "mcp:local": "node src/mcp-local.js",
     "test": "node --test",
-    "eval:dedupe": "node eval/run-dedupe-eval.js"
+    "eval:dedupe": "node eval/run-dedupe-eval.js",
+    "triage": "node src/cli.js"
   },
-  "type": "module",
-  "version": "3.3.0",
-  "license": "MIT"
+  "dependencies": {
+    "@forge/api": "^8.6.1"
+  }
 }

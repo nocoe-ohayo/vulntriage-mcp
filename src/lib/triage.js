@@ -631,6 +631,21 @@ export function exportCvss(rawInput = {}) {
 
 // 打分权重是我按平时 triage 习惯拍的，不是 CVSS 换算，两个分并排看
 
+// 日期只认 ISO，不猜月日顺序不猜时区。reportedAt 和 asOf 共用，
+// 以前只有 reportedAt 一处解析，加 asOf 时别再抄一份出来。
+function parseIsoDate(raw, field) {
+  const text = String(raw).trim();
+  if (!/^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2})?(\.\d+)?(Z|[+-]\d{2}:?\d{2})?)?$/.test(text))
+    throw new Error(`invalid ${field}: ${echo(text)} (expected ISO date, e.g. 2026-12-23)`);
+  const t = Date.parse(text.length === 10 ? text + "T00:00:00Z" : text.replace(" ", "T"));
+  if (!Number.isFinite(t)) throw new Error(`invalid ${field}: ${echo(text)}`);
+  // 2026-02-31 这种 Date.parse 会自己滚到 3 月，滚完对不上原日期就报错
+  if (text.length === 10 && new Date(t).toISOString().slice(0, 10) !== text)
+    throw new Error(`invalid ${field}: ${echo(text)}`);
+  return { text, time: t, day: text.slice(0, 10) };
+}
+const hasField = (input, f) => input[f] !== undefined && input[f] !== null && input[f] !== "";
+
 export function scoreVuln(rawInput = {}) {
   const input = expandFlags(rawInput);
   const reasons = []; // 给人看的加分流水
@@ -677,15 +692,33 @@ export function scoreVuln(rawInput = {}) {
   // 给了 reportedAt 就把到期日算出来，省得 triage 的人自己数日子。
   // 只认 ISO 日期/时间，别的格式直接报错，不猜时区不猜月日顺序。
   let sla = null;
-  if (input.reportedAt !== undefined && input.reportedAt !== null && input.reportedAt !== "") {
-    const raw = String(input.reportedAt).trim();
-    if (!/^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2})?(\.\d+)?(Z|[+-]\d{2}:?\d{2})?)?$/.test(raw))
-      throw new Error(`invalid reportedAt: ${echo(raw)} (expected ISO date, e.g. 2026-12-23)`);
-    const t = Date.parse(raw.length === 10 ? raw + "T00:00:00Z" : raw.replace(" ", "T"));
-    if (!Number.isFinite(t)) throw new Error(`invalid reportedAt: ${echo(raw)}`);
-    sla = { reportedAt: raw.slice(0, 10),
-      dueDate: new Date(t + slaDays * 86400000).toISOString().slice(0, 10) };
+  if (hasField(input, "reportedAt")) {
+    const reported = parseIsoDate(input.reportedAt, "reportedAt");
+    const due = reported.time + slaDays * 86400000;
+    sla = { reportedAt: reported.day,
+      dueDate: new Date(due).toISOString().slice(0, 10) };
+    // asOf 是调用方给的"今天"。核心不读系统时钟，不然同样的输入
+    // 明天跑结果就变了，可复现这条就破了。没给 asOf 就只报到期日。
+    if (hasField(input, "asOf")) {
+      const asOf = parseIsoDate(input.asOf, "asOf");
+      const daysRemaining = Math.round((due - asOf.time) / 86400000);
+      sla.asOf = asOf.day;
+      sla.daysRemaining = daysRemaining;
+      sla.status = daysRemaining < 0 ? "overdue" : daysRemaining <= 7 ? "due-soon" : "on-track";
+    }
+  } else if (hasField(input, "asOf")) {
+    parseIsoDate(input.asOf, "asOf"); // 没 reportedAt 也先验格式，别把坏日期吞了
   }
+  // 完整度：哪些关键字段是调用方真给了、哪些在吃默认值。
+  // 分数旁边摆这个，看的人才知道这分有多少是猜的。
+  const KEY_FIELDS = ["impact", "exploitability", "component", "exported",
+    "permissionGuard", "requiresUserInteraction", "privilegeEscalation"];
+  const missing = KEY_FIELDS.filter(f => !hasField(input, f) &&
+    !(f === "exported" && exported !== undefined) &&
+    !(f === "permissionGuard" && permissionGuard !== undefined) &&
+    !(f === "privilegeEscalation" && privEsc !== undefined));
+  const completeness = { provided: KEY_FIELDS.length - missing.length,
+    total: KEY_FIELDS.length, missing };
   const bountyBandUSD = { Critical: "3800-12000", High: "450-3800", Medium: "90-450", Low: "7-30", Informational: "0" }[sev]; // 只是量级参考，各厂商表差很多
   // 3.1 跟 4.0 并排给，省得调用方再调一次。两个槽位版本写死：
   // cvss 永远 3.1、cvss40 永远 4.0。以前 cvss 直接吃 input，带
@@ -708,7 +741,7 @@ export function scoreVuln(rawInput = {}) {
   if (ui === "P" || ui === "A") for31.userInteraction = "R";
   if (ui === "R") for40.userInteraction = "P";
   return { score, severity: sev, slaDays, ...(sla ? { sla } : {}),
-    bountyBandUSD, reasons, warnings,
+    completeness, bountyBandUSD, reasons, warnings,
     componentClass: classifyComponent(input).class,
     cwe: mapCwe(input),
     cvss: exportCvss(for31), cvss40: exportCvss(for40) };
@@ -1198,13 +1231,18 @@ export function triageBatch(rawInput = {}) {
   const errors = [];
   for (const { report: r, index } of items) {
     try {
-      scored.push({ index, title: truncate(r.title, MAX_TITLE) || "(untitled)", ...scoreVuln(r) });
+      scored.push({ index, title: truncate(r.title, MAX_TITLE) || "(untitled)",
+        ...scoreVuln(hasField(input, "asOf") && !hasField(r, "asOf") ? { ...r, asOf: input.asOf } : r) });
     } catch (e) {
       errors.push({ index, title: truncate(r.title, MAX_TITLE) || "(untitled)",
         error: String(e?.message || e) });
     }
   }
-  scored.sort((a, b) => b.score - a.score);
+  // 同分时先到期的排前面，再同就按原顺序。排序规则写死，
+  // 不靠 sort 稳定性这种隐含行为。
+  scored.sort((a, b) => b.score - a.score ||
+    String(a.sla?.dueDate || "9999").localeCompare(String(b.sla?.dueDate || "9999")) ||
+    a.index - b.index);
   const reports = items.map(x => x.report);
   const dup = findDuplicates({ reports, threshold: 0.4 });
   const duplicates = dup.pairs
@@ -1223,7 +1261,15 @@ export function triageBatch(rawInput = {}) {
   });
   const uniqueCount = scored.length -
     clusters.reduce((acc, c) => acc + c.members.filter(i => scoreByIndex.has(i)).length - 1, 0);
+  const slaSummary = { overdue: 0, dueSoon: 0, onTrack: 0, unknown: 0 };
+  for (const x of scored) {
+    if (!x.sla?.status) slaSummary.unknown++;
+    else if (x.sla.status === "overdue") slaSummary.overdue++;
+    else if (x.sla.status === "due-soon") slaSummary.dueSoon++;
+    else slaSummary.onTrack++;
+  }
   return { count: scored.length, uniqueCount, dropped, failed: errors.length, errors, queue: scored,
+    slaSummary,
     summary: scored.reduce((acc, x) => (acc[x.severity] = (acc[x.severity] || 0) + 1, acc), {}),
     // 队列里顺手标一下重复，免得同一个洞开两张单（最多 50 对，多的计数）
     duplicates, totalDuplicates: dup.totalPairs, duplicatesTruncated: dup.truncated,

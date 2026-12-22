@@ -115,6 +115,7 @@ modules:
       description: Score and rank a batch of vulnerability reports into a queue, flagging likely duplicates.
       inputs:
         reports: { title: Reports JSON array as string, type: string, required: true, description: "JSON array of reports as a string" }
+        asOf: { title: As-of date (ISO, for SLA status), type: string, required: false, description: "ISO date to judge SLA overdue/due-soon against, e.g. 2026-12-23" }
     - key: export-cvss
       name: Export CVSS 3.1/4.0 vector
       function: cvssFn

@@ -9,3 +9,5 @@ jobs:
         with: { node-version: 20 }
       - run: npm ci --ignore-scripts || npm install --ignore-scripts
       - run: npm test
+      - run: npm run demo > /dev/null
+      - run: node src/cli.js batch demo/reports.json --format md > /dev/null
