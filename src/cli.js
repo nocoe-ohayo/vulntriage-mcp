@@ -3,13 +3,13 @@
 // 一份 reports.json 进来，队列出去。json 给脚本，md 贴周报，
 // csv 扔表格。零依赖，node 直接跑。
 import { readFileSync } from "node:fs";
-import { scoreVuln, triageBatch, compareBatches, importSarif, exportSarif, importCsv, exportJiraCsv, routeOwners, planFixSprint, exportReport } from "./lib/triage.js";
+import { scoreVuln, triageBatch, compareBatches, importSarif, exportSarif, importCsv, exportJiraCsv, routeOwners, planFixSprint, exportReport, exceptionRegister } from "./lib/triage.js";
 
 const HELP = `vulntriage — score and rank Android vuln reports, locally
 
 usage:
   vulntriage batch <reports.json|reports.jsonl|results.sarif|export.csv|-> [--as-of YYYY-MM-DD] [--format json|md|csv|sarif|jira-csv|report]
-             [--owners owners.json] [--capacity N]
+             [--owners owners.json] [--capacity N] [--exceptions exceptions.json --as-of YYYY-MM-DD]
   vulntriage batch --example [--as-of YYYY-MM-DD] [--format json|md|csv|sarif]
   vulntriage batch <after.json> --compare <before.json> [--format json|md|csv]
              [--as-of-before YYYY-MM-DD] [--as-of-after YYYY-MM-DD] [--threshold 0.4]
@@ -45,6 +45,10 @@ SARIF 2.1.0 log for GitHub code scanning / any SARIF consumer.
 duplicate clusters collapse to one result (--keep-duplicates
 exports every report), failed reports are counted on stderr and
 in the log properties, exit 1, but the log still prints.
+--exceptions exceptions.json checks a risk-acceptance
+register ([{reportId|jiraKey|title, approvedBy, reason,
+expiresAt}]) against the batch at --as-of: covered reports,
+expiring acceptances, expired ones back in the queue.
 --owners owners.json assigns each unique report by component
 class ({"installer-ota":"alice","default":["bob","carol"]}),
 pools split by load. --capacity N plans the sprint: overdue
@@ -272,6 +276,26 @@ function planMd(r) {
   return lines.join("\n") + "\n";
 }
 
+function exceptionMd(r) {
+  const lines = [`# risk acceptance: ${r.summary.covered}/${r.summary.uniqueReports} unique covered, ` +
+    `${r.summary.expiringSoon} expiring soon, ${r.summary.expired} expired, ${r.summary.resurfaced} back in queue (as of ${r.asOf})`, ""];
+  if (r.reminders.length) {
+    lines.push("## reminders", "",
+      ...r.reminders.map(x => `- ${x.status}: approved by ${mdCell(x.approvedBy)}, expires ${x.expiresAt} (${x.daysLeft}d) - ${mdCell(x.action)}`), "");
+  }
+  lines.push("## register", "",
+    "| Status | Expires | Days left | Approved by | Report | Reason |",
+    "|---|---|---|---|---|---|",
+    ...r.entries.map(e => `| ${e.status} | ${e.expiresAt} | ${e.daysLeft} | ${mdCell(e.approvedBy)} | ` +
+      `${mdCell(e.matches.map(m => "#" + m.index + " " + m.title).join("; ") || e.title || e.reportId || "(no match)")} | ${mdCell(e.reason)} |`));
+  if (r.resurfaced.length)
+    lines.push("", "## back in queue (acceptance expired)", "",
+      ...r.resurfaced.map(q => `- #${q.index} ${q.score} ${q.severity} ${mdCell(q.title)}`));
+  if (r.warnings.length) lines.push("", ...r.warnings.map(w => `- warning: ${mdCell(w)}`));
+  if (r.errors.length) lines.push("", ...r.errors.map(e => `- invalid exception #${e.index}: ${mdCell(e.error)}`));
+  return lines.join("\n") + "\n";
+}
+
 const [cmd, ...rest] = process.argv.slice(2);
 if (!cmd || cmd === "--help" || cmd === "-h" || cmd === "help") {
   process.stdout.write(HELP);
@@ -282,7 +306,7 @@ if (cmd !== "batch" && cmd !== "score") fail(`unknown command: ${cmd}\n\n${HELP}
 let file = null, asOf, format = "json", example = false;
 let compareFile = null, asOfBefore, asOfAfter, threshold, includeSuppressed = false;
 let keepDuplicates = false, includeClosed = false, projectKey;
-let ownersFile = null, capacity;
+let ownersFile = null, capacity, exceptionsFile = null;
 for (let i = 0; i < rest.length; i++) {
   const a = rest[i];
   if (a === "--as-of") asOf = rest[++i] ?? fail("--as-of needs a date", 2);
@@ -298,6 +322,7 @@ for (let i = 0; i < rest.length; i++) {
   else if (a === "--project-key") projectKey = rest[++i] ?? fail("--project-key needs a Jira project key", 2);
   else if (a === "--owners") ownersFile = rest[++i] ?? fail("--owners needs an owners.json file", 2);
   else if (a === "--capacity") capacity = rest[++i] ?? fail("--capacity needs effort points", 2);
+  else if (a === "--exceptions") exceptionsFile = rest[++i] ?? fail("--exceptions needs an exceptions.json file", 2);
   else if (a.startsWith("--")) fail(`unknown option: ${a}`, 2);
   else if (!file) file = a;
   else fail(`unexpected argument: ${a}`, 2);
@@ -311,7 +336,7 @@ if (cmd === "score" && format !== "json")
   fail("score only outputs json (batch --format sarif/jira-csv exports a batch)", 2);
 if (compareFile && cmd !== "batch") fail("--compare only works with batch", 2);
 if (includeSuppressed && cmd !== "batch") fail("--include-suppressed only works with batch (SARIF input)", 2);
-if ((format === "sarif" || format === "jira-csv" || format === "report" || ownersFile || capacity !== undefined) && compareFile)
+if ((format === "sarif" || format === "jira-csv" || format === "report" || ownersFile || capacity !== undefined || exceptionsFile) && compareFile)
   fail(`--format ${format} exports one batch, --compare diffs two: drop one`, 2);
 if (keepDuplicates && format !== "sarif" && format !== "jira-csv")
   fail("--keep-duplicates only applies to --format sarif/jira-csv", 2);
@@ -319,12 +344,14 @@ if (includeClosed && cmd !== "batch")
   fail("--include-closed only works with batch (CSV input)", 2);
 if (projectKey && format !== "jira-csv")
   fail("--project-key only applies to --format jira-csv", 2);
-if ((ownersFile || capacity !== undefined) && cmd !== "batch")
-  fail("--owners/--capacity only work with batch", 2);
-if (ownersFile && capacity !== undefined)
-  fail("--owners assigns, --capacity plans: one at a time", 2);
-if ((ownersFile || capacity !== undefined) && !["json", "md"].includes(format))
-  fail("--owners/--capacity output json or md", 2);
+if ((ownersFile || capacity !== undefined || exceptionsFile) && cmd !== "batch")
+  fail("--owners/--capacity/--exceptions only work with batch", 2);
+if ([ownersFile, capacity !== undefined, exceptionsFile].filter(Boolean).length > 1)
+  fail("--owners assigns, --capacity plans, --exceptions checks the register: one at a time", 2);
+if ((ownersFile || capacity !== undefined || exceptionsFile) && !["json", "md"].includes(format))
+  fail("--owners/--capacity/--exceptions output json or md", 2);
+if (exceptionsFile && !asOf)
+  fail("--exceptions needs --as-of YYYY-MM-DD (expiry is judged against a date you pass, not the clock)", 2);
 if (capacity !== undefined && !(Number(capacity) > 0))
   fail(`invalid --capacity: ${capacity} (effort points, > 0)`, 2);
 if (!compareFile && (asOfBefore || asOfAfter || threshold !== undefined))
@@ -446,30 +473,44 @@ try {
       fail("--include-suppressed only applies to SARIF input", 2);
     if (includeClosed && !afterSide.csv)
       fail("--include-closed only applies to CSV input", 2);
-    if (format === "report" || ownersFile || capacity !== undefined) {
-      let owners;
+    if (format === "report" || ownersFile || capacity !== undefined || exceptionsFile) {
+      let owners, exceptions;
       if (ownersFile) {
         try { owners = JSON.parse(readFileSync(ownersFile, "utf8")); }
         catch (e) { fail(`cannot read owners file ${ownersFile}: ${e.message}`); }
+      }
+      if (exceptionsFile) {
+        try {
+          const parsed = JSON.parse(readFileSync(exceptionsFile, "utf8"));
+          exceptions = Array.isArray(parsed) ? parsed : parsed?.exceptions;
+        } catch (e) { fail(`cannot read exceptions file ${exceptionsFile}: ${e.message}`); }
+        if (!Array.isArray(exceptions))
+          fail(`exceptions file ${exceptionsFile} must be a JSON array or {"exceptions": [...]}`);
       }
       const out = format === "report"
         ? exportReport({ reports, ...(asOf ? { asOf } : {}) })
         : ownersFile
           ? routeOwners({ reports, owners, ...(asOf ? { asOf } : {}) })
-          : planFixSprint({ reports, capacity: Number(capacity), ...(asOf ? { asOf } : {}) });
+          : exceptionsFile
+            ? exceptionRegister({ reports, exceptions, asOf })
+            : planFixSprint({ reports, capacity: Number(capacity), ...(asOf ? { asOf } : {}) });
       // index 指回原文件，跟队列输出一个口径（report 是整篇 markdown，
       // 里面的 # 指 batch 顺序，JSONL/CSV 输入时以 json 输出为准）
       const remap = (i) => indexMap?.[i] ??
         afterSide.sarif?.sources[i]?.resultIndex ??
         afterSide.csv?.sources[i]?.row ?? i;
-      for (const list of [out.assignments, out.unassignedList, out.selected, out.deferred])
+      for (const list of [out.assignments, out.unassignedList, out.selected, out.deferred, out.covered, out.resurfaced, out.uncovered])
         for (const q of list || []) {
           q.index = remap(q.index);
           q.duplicateIndices = (q.duplicateIndices || []).map(remap);
         }
       for (const e of out.errors || []) e.index = remap(e.index);
+      for (const e of out.entries || [])
+        for (const m of e.matches) m.index = remap(m.index);
+      for (const r of out.reminders || []) r.matches = r.matches.map(remap);
       process.stdout.write(format === "report" ? out.markdown
-        : format === "md" ? (ownersFile ? routeMd(out) : planMd(out))
+        : format === "md" ? (ownersFile ? routeMd(out)
+          : exceptionsFile ? exceptionMd(out) : planMd(out))
         : JSON.stringify(out, null, 2) + "\n");
       const failed = (out.failed || 0) + lineErrors.length +
         (afterSide.csv?.rowErrors.length || 0);

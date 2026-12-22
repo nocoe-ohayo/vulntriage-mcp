@@ -18,6 +18,7 @@ export const exportJiraCsvAction = handlers.exportJiraCsvAction;
 export const routeOwnersAction = handlers.routeOwnersAction;
 export const planFixSprintAction = handlers.planFixSprintAction;
 export const exportReportAction = handlers.exportReportAction;
+export const exceptionRegisterAction = handlers.exceptionRegisterAction;
 
 export async function generateJiraIssueAction(payload) {
   return handlers.generateJiraIssueAction(payload, (body) =>

@@ -10,7 +10,7 @@ const EXPLOITABILITY = { theoretical: 0.3, poc: 0.6, functional: 0.85, weaponize
 export const MAX_BATCH = 100;
 // SARIF driver / MCP serverInfo 报的版本，跟 package.json 一起 bump，
 // test 里盯着两边对齐，别只改一边。
-export const VERSION = "3.10.0";
+export const VERSION = "3.11.0";
 const MAX_OUT = 50; // pairs/matches 最多回 50 条，100 条全同就是 4950 对，全塞回去 agent 上下文先爆了
 const MAX_TITLE = 255;      // Jira summary 上限就是 255
 const MAX_SUMMARY = 5000;   // description 里 summary 段的截断
@@ -2465,4 +2465,146 @@ export function exportReport(rawInput = {}) {
     uniqueCount: batch.uniqueCount, summary: batch.summary,
     slaSummary: batch.slaSummary, failed: batch.failed,
     dropped: batch.dropped, markdown: lines.join("\n") + "\n" };
+}
+
+// ---- 3.11: 风险接受登记 ----
+// 队列里总有几单是"知道，先不修，业务方签了字"。以前这种单
+// 跟真没人管的单长一个样，签字过期了也没人知道，SLA 还在那
+// 假装逾期。这里把登记表摆出来对：哪单被接受了、谁批的、
+// 啥时候到期。过期 = 不再覆盖，单子回队列，reminders 里
+// 点名批的人。工具本身不批准任何事，登记是调用方给的，
+// 它只负责对账和到期提醒。asOf 必传，核心不读时钟。
+const normTitle = (t) => String(t || "").trim().toLowerCase()
+  .replace(/\s+/g, " ");
+export function exceptionRegister(rawInput = {}) {
+  const input = asObject(rawInput);
+  if (!hasField(input, "asOf"))
+    throw new Error("exception-register: missing required field: asOf " +
+      "(ISO date to judge expiry against; core never reads the clock)");
+  const asOf = parseIsoDate(input.asOf, "asOf");
+  let exceptions = input.exceptions;
+  if (typeof exceptions === "string") {
+    try { exceptions = JSON.parse(exceptions); }
+    catch { throw new Error("exceptions must be a JSON array of risk-acceptance entries"); }
+  }
+  if (!Array.isArray(exceptions))
+    throw new Error("exception-register: missing required field: exceptions " +
+      "(array of {reportId|jiraKey|title, approvedBy, reason, expiresAt})");
+  if (exceptions.length > MAX_BATCH)
+    throw new Error(`exceptions has ${exceptions.length} entries, max is ${MAX_BATCH} per call`);
+  const warnDays = hasField(input, "warnDays")
+    ? parseCount(input.warnDays, "warnDays") : 30;
+  if (!Number.isInteger(warnDays) || warnDays > 365)
+    throw new Error(`invalid warnDays: ${echo(input.warnDays)} (expected integer 0-365)`);
+  const batch = batchOf(input, "exception-register");
+  const unique = uniqueQueue(batch);
+  const rawReports = Array.isArray(input.reports) ? input.reports : [];
+  const entries = [], errors = [], warnings = [];
+  exceptions.forEach((raw, index) => {
+    try {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw))
+        throw new Error("entry must be an object");
+      // id 是登记自己的编号，不拿来匹配报告，免得两边 id 撞了
+      // 误认。匹配只认 reportId/jiraKey/issueKey，或者标题全等。
+      const matchIds = ["reportId", "jiraKey", "issueKey"]
+        .map(f => raw[f]).filter(v =>
+          (typeof v === "string" && v.trim()) || typeof v === "number")
+        .map(v => String(v).trim());
+      const matchTitle = typeof raw.title === "string" && raw.title.trim()
+        ? raw.title.trim() : null;
+      if (!matchIds.length && !matchTitle)
+        throw new Error("entry needs reportId, jiraKey, issueKey or title to match a report");
+      const approvedBy = typeof raw.approvedBy === "string"
+        ? raw.approvedBy.trim() : "";
+      if (!approvedBy) throw new Error("entry needs approvedBy (who signed the acceptance)");
+      const reason = typeof raw.reason === "string" ? raw.reason.trim() : "";
+      if (!reason) throw new Error("entry needs reason (why this risk is accepted)");
+      if (!hasField(raw, "expiresAt"))
+        throw new Error("entry needs expiresAt (acceptance without expiry is just ignoring it)");
+      const expires = parseIsoDate(raw.expiresAt, "expiresAt");
+      let acceptedAt = null;
+      if (hasField(raw, "acceptedAt")) {
+        const acc = parseIsoDate(raw.acceptedAt, "acceptedAt");
+        if (acc.time > expires.time)
+          throw new Error("acceptedAt is after expiresAt");
+        acceptedAt = acc.day;
+      }
+      const daysLeft = Math.round((expires.time - asOf.time) / 86400000);
+      const status = daysLeft < 0 ? "expired"
+        : daysLeft <= warnDays ? "expiring-soon" : "active";
+      const matches = unique.filter(q => {
+        const ids = reportIds(rawReports[q.index] || {});
+        return matchIds.some(id => ids.has(id)) ||
+          (matchTitle && normTitle(q.title) === normTitle(matchTitle));
+      }).map(q => ({ index: q.index, title: q.title, score: q.score,
+        severity: q.severity }));
+      if (!matches.length)
+        warnings.push(`exception #${index} (${matchTitle || matchIds.join("/")}) ` +
+          "matches no report in this batch; stale register entry?");
+      if (matches.length > 1)
+        warnings.push(`exception #${index} matches ${matches.length} unique reports; ` +
+          "title-only matching is ambiguous, add reportId/jiraKey");
+      entries.push({ index,
+        ...(raw.id !== undefined && raw.id !== null && raw.id !== ""
+          ? { id: truncate(raw.id, 80) } : {}),
+        ...(matchIds.length ? { reportId: matchIds[0] } : {}),
+        ...(matchTitle ? { title: truncate(matchTitle, MAX_TITLE) } : {}),
+        approvedBy: truncate(approvedBy, 120),
+        reason: truncate(reason, 500),
+        ...(acceptedAt ? { acceptedAt } : {}),
+        expiresAt: expires.day, daysLeft, status, matches });
+    } catch (e) {
+      errors.push({ index, error: String(e?.message || e) });
+    }
+  });
+  const rank = { expired: 0, "expiring-soon": 1, active: 2 };
+  entries.sort((a, b) => rank[a.status] - rank[b.status] ||
+    a.daysLeft - b.daysLeft || a.index - b.index);
+  // 覆盖关系按唯一洞算：有未过期登记盖着 = 先不用催；
+  // 只有过期登记 = 回队列（resurfaced），这是最容易漏的那批。
+  const coveredBy = new Map(), expiredOnly = new Map();
+  for (const e of entries)
+    for (const m of e.matches) {
+      const map = e.status === "expired" ? expiredOnly : coveredBy;
+      if (!map.has(m.index)) map.set(m.index, []);
+      map.get(m.index).push(e.index);
+    }
+  for (const [idx, list] of coveredBy)
+    if (list.length > 1)
+      warnings.push(`report #${idx} is covered by ${list.length} live exceptions ` +
+        `(${list.map(i => "#" + i).join(", ")}); one register entry per report is cleaner`);
+  const briefQ = (q) => ({ ...queueItem(q) });
+  const covered = unique.filter(q => coveredBy.has(q.index)).map(briefQ);
+  const resurfaced = unique
+    .filter(q => !coveredBy.has(q.index) && expiredOnly.has(q.index))
+    .map(q => ({ ...briefQ(q),
+      expiredExceptions: expiredOnly.get(q.index) }));
+  const uncovered = unique.filter(q => !coveredBy.has(q.index)).map(briefQ);
+  const reminders = entries.filter(e => e.status !== "active")
+    .map(e => ({ exceptionIndex: e.index, approvedBy: e.approvedBy,
+      expiresAt: e.expiresAt, daysLeft: e.daysLeft, status: e.status,
+      matches: e.matches.map(m => m.index),
+      action: e.status === "expired"
+        ? "acceptance expired: fix it, or renew with a new expiry; the report is back in the queue"
+        : "acceptance expiring soon: fix it, or renew before expiry" }));
+  const byApprover = {};
+  for (const e of entries) {
+    if (!Object.hasOwn(byApprover, e.approvedBy))
+      byApprover[e.approvedBy] = { active: 0, expiringSoon: 0, expired: 0 };
+    byApprover[e.approvedBy][e.status === "expiring-soon"
+      ? "expiringSoon" : e.status]++;
+  }
+  return { asOf: asOf.day, warnDays,
+    summary: { exceptions: entries.length, invalid: errors.length,
+      active: entries.filter(e => e.status === "active").length,
+      expiringSoon: entries.filter(e => e.status === "expiring-soon").length,
+      expired: entries.filter(e => e.status === "expired").length,
+      uniqueReports: batch.uniqueCount, covered: covered.length,
+      resurfaced: resurfaced.length, uncovered: uncovered.length },
+    entries, reminders, covered, resurfaced, uncovered,
+    byApprover, warnings, errors,
+    failed: batch.failed, dropped: batch.dropped,
+    note: "the register is caller-supplied; this tool approves nothing. " +
+      "expired acceptance does not cover a report, it goes back in the queue. " +
+      "matching is reportId/jiraKey/issueKey or exact title, never fuzzy" };
 }

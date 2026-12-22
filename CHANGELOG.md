@@ -1,5 +1,23 @@
 # changelog
 
+## 3.11.0
+
+- 17th tool `exception-register`: the signed-off pile.
+  batch + risk-acceptance register in, expiry check out:
+  which unique reports a live acceptance covers, what
+  expires within `warnDays` (default 30), what already
+  expired and is back in the queue (resurfaced, the easy
+  ones to lose). reminders name the approver. matching is
+  reportId/jiraKey/issueKey or exact title, never fuzzy;
+  entries without approver/reason/expiry are invalid, not
+  silently accepted. `asOf` required, core still never
+  reads the clock. it approves nothing, just bookkeeping
+- cli: `--exceptions exceptions.json --as-of YYYY-MM-DD`
+  (json/md)
+- deployed Forge is still 3.2.1 (7 tools), this is local
+  until the next `forge deploy`
+- 179 tests
+
 ## 3.10.0
 
 - 14th-16th tools, the stuff after the queue: `route-owners`
