@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // 本地 stdio 版 MCP，没有 Atlassian 站点也能试。
-// 工具列表跟 manifest 里那 22 个保持一致，加工具记得两边都加。
-import { scoreVuln, classifyComponent, suggestRemediation, generateJiraIssue, triageBatch, exportCvss, findDuplicates, mapCwe, compareBatches, importSarif, exportSarif, importCsv, exportJiraCsv, routeOwners, planFixSprint, exportReport, exceptionRegister, trendReport, triageQuality, slaForecast, componentRisk, exposureSummary, VERSION } from "./lib/triage.js";
+// 工具列表跟 manifest 里那 23 个保持一致，加工具记得两边都加。
+import { scoreVuln, classifyComponent, suggestRemediation, generateJiraIssue, triageBatch, exportCvss, findDuplicates, mapCwe, compareBatches, importSarif, exportSarif, importCsv, exportJiraCsv, routeOwners, planFixSprint, exportReport, exceptionRegister, trendReport, triageQuality, slaForecast, componentRisk, exposureSummary, notificationPayloads, VERSION } from "./lib/triage.js";
 
 // inputSchema 以前是空 object，客户端根本不知道该传什么。
 // 字段跟 manifest 的 inputs 对齐，枚举写进 schema 让客户端先拦一层。
@@ -213,6 +213,20 @@ const TOOLS = {
         { type: "string", description: "JSON array as string (same as Forge action)" }] },
       asOf: str("ISO date to judge overdue against (adds openDoorOverdue)") },
       ["reports"]) },
+  notification_payloads: { fn: notificationPayloads, required: ["reports"],
+    description: "Ready-to-send notification payloads grouped by owner (owners map or one unassigned payload): Slack Block Kit or generic text, minSeverity default High, titles escaped. Generates only, sends nothing",
+    inputSchema: schema({
+      reports: { anyOf: [
+        { type: "array", maxItems: 100, items: { type: "object", properties: reportProps } },
+        { type: "string", description: "JSON array as string (same as Forge action)" }] },
+      owners: { anyOf: [
+        { type: "object", description: "Map of component class to owner name or list of names" },
+        { type: "string", description: "Same map as a JSON string (Forge action style)" }] },
+      asOf: str("ISO date to judge SLA overdue/due-soon against"),
+      channel: { type: "string", enum: ["slack", "generic"], description: "Default slack" },
+      minSeverity: { type: "string", enum: ["Critical", "High", "Medium", "Low", "Informational"], description: "Default High" },
+      maxPerOwner: { type: "number", minimum: 1, maximum: 20, description: "Reports listed per payload, default 5" } },
+      ["reports"]) },
 };
 // 字符串形式的 reports/candidates/report 跟 Forge handler 一样兜底解析。
 // 解析失败就报错，别静默空批（跟 handler 那边一个口径）。
@@ -226,8 +240,8 @@ function normalizeArgs(name, args) {
       : a[key] && typeof a[key] === "object" && !Array.isArray(a[key]);
     if (!ok) throw new Error(`${key} must be a JSON ${kind}`);
   };
-  if (["triage_batch", "export_sarif", "export_jira_csv", "route_owners", "plan_fix_sprint", "export_report", "exception_register", "triage_quality", "sla_forecast", "component_risk", "exposure_summary"].includes(name)) parse("reports", "array");
-  if (name === "route_owners") parse("owners", "object");
+  if (["triage_batch", "export_sarif", "export_jira_csv", "route_owners", "plan_fix_sprint", "export_report", "exception_register", "triage_quality", "sla_forecast", "component_risk", "exposure_summary", "notification_payloads"].includes(name)) parse("reports", "array");
+  if (name === "route_owners" || name === "notification_payloads") parse("owners", "object");
   if (name === "exception_register") parse("exceptions", "array");
   if (name === "trend_report") parse("snapshots", "array");
   if (name === "plan_fix_sprint") parse("effortBySeverity", "object");

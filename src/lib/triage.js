@@ -10,7 +10,7 @@ const EXPLOITABILITY = { theoretical: 0.3, poc: 0.6, functional: 0.85, weaponize
 export const MAX_BATCH = 100;
 // SARIF driver / MCP serverInfo 报的版本，跟 package.json 一起 bump，
 // test 里盯着两边对齐，别只改一边。
-export const VERSION = "3.17.0";
+export const VERSION = "3.18.0";
 const MAX_OUT = 50; // pairs/matches 最多回 50 条，100 条全同就是 4950 对，全塞回去 agent 上下文先爆了
 const MAX_TITLE = 255;      // Jira summary 上限就是 255
 const MAX_SUMMARY = 5000;   // description 里 summary 段的截断
@@ -3209,4 +3209,106 @@ export function exposureSummary(rawInput = {}) {
       "counted as false or safe. exposurePoints: unguarded " +
       "export 3, guard unstated 1, no interaction 2, privilege " +
       "escalation 2, persistent 1" };
+}
+
+// ---- 3.18: 通知 payload ----
+// 队列排完、分派完，还得有人知道。以前周报贴群里，
+// alice 那单淹在一堆表格里。这里按负责人生成能直接
+// 发的 payload：slack 的 Block Kit，或者纯文本贴飞书/
+// 钉钉/邮件都行。只生成，不发送——发给谁、啥时候发，
+// 调用方的事，工具不替人按下发送键。标题是报告作者
+// 写的，slack mrkdwn 里 < > & 先转义，免得标题里塞
+// <!channel> 把全频道叫醒。没给 owners 就全进
+// unassigned 一条，不编负责人。低于 minSeverity 的
+// 不进通知（默认 High），但计数明说滤掉了几单。
+const SEV_RANK = { Critical: 4, High: 3, Medium: 2, Low: 1, Informational: 0 };
+const slackEscape = (s) => String(s ?? "")
+  .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+export function notificationPayloads(rawInput = {}) {
+  const input = asObject(rawInput);
+  const channel = hasField(input, "channel")
+    ? String(input.channel).trim().toLowerCase() : "slack";
+  if (!["slack", "generic"].includes(channel))
+    throw new Error(`invalid channel: ${echo(input.channel)} (use slack or generic)`);
+  let minSeverity = "High";
+  if (hasField(input, "minSeverity")) {
+    minSeverity = Object.keys(SEV_RANK).find(s =>
+      s.toLowerCase() === String(input.minSeverity).trim().toLowerCase());
+    if (!minSeverity)
+      throw new Error(`invalid minSeverity: ${echo(input.minSeverity)} ` +
+        `(expected ${Object.keys(SEV_RANK).join("/")})`);
+  }
+  let maxPerOwner = 5;
+  if (hasField(input, "maxPerOwner")) {
+    maxPerOwner = parseCount(input.maxPerOwner, "maxPerOwner");
+    if (!Number.isInteger(maxPerOwner) || maxPerOwner < 1 || maxPerOwner > 20)
+      throw new Error(`invalid maxPerOwner: ${echo(input.maxPerOwner)} (expected 1-20)`);
+  }
+  // 分派复用 routeOwners，口径跟 route-owners 工具一致；
+  // 没 owners 就走 batch 唯一队列，owner 全是 unassigned。
+  let items, failed, dropped, errors, warnings = [];
+  if (input.owners !== undefined && input.owners !== null) {
+    const routed = routeOwners(input);
+    items = [...routed.assignments,
+      ...routed.unassignedList.map(q => ({ ...q, owner: "unassigned" }))];
+    ({ failed, dropped, errors, warnings } = routed);
+  } else {
+    const batch = batchOf(input, "notification-payloads");
+    items = uniqueQueue(batch).map(q => ({ ...queueItem(q), owner: "unassigned" }));
+    ({ failed, dropped, errors } = batch);
+  }
+  items.sort((a, b) => b.score - a.score || a.index - b.index);
+  const kept = items.filter(q => SEV_RANK[q.severity] >= SEV_RANK[minSeverity]);
+  const filteredOut = items.length - kept.length;
+  const byOwner = new Map();
+  for (const q of kept) {
+    if (!byOwner.has(q.owner)) byOwner.set(q.owner, []);
+    byOwner.get(q.owner).push(q);
+  }
+  const payloads = [...byOwner.entries()].map(([owner, list]) => {
+    const shown = list.slice(0, maxPerOwner);
+    const overdue = list.filter(q => q.slaStatus === "overdue").length;
+    const dueSoon = list.filter(q => q.slaStatus === "due-soon").length;
+    const head = `vuln triage: ${list.length} ${minSeverity}+ report(s) for ${owner}` +
+      (overdue ? `, ${overdue} overdue` : "") +
+      (dueSoon ? `, ${dueSoon} due soon` : "") +
+      (hasField(input, "asOf") ? ` (as of ${parseIsoDate(input.asOf, "asOf").day})` : "");
+    const lineOf = (q) => `${q.severity} ${q.score}/100` +
+      (q.slaDue ? `, SLA due ${q.slaDue}` : "") +
+      (q.slaStatus ? ` (${q.slaStatus})` : "") +
+      (q.duplicateIndices?.length ? ` (+${q.duplicateIndices.length} duplicate report(s))` : "") +
+      ` — ${q.title}`;
+    const more = list.length - shown.length;
+    const text = [head, ...shown.map(q => `- ${lineOf(q)}`),
+      ...(more ? [`- ...and ${more} more, full queue in the triage report`] : [])]
+      .join("\n");
+    const payload = channel === "slack"
+      ? { text: slackEscape(head),
+          blocks: [
+            { type: "header", text: { type: "plain_text",
+              text: truncate(head, 150), emoji: false } },
+            { type: "section", text: { type: "mrkdwn",
+              text: shown.map(q => `• *${q.severity} ${q.score}/100*` +
+                (q.slaDue ? `, SLA due ${q.slaDue}` : "") +
+                (q.slaStatus ? ` (${q.slaStatus})` : "") +
+                ` — ${slackEscape(q.title)}`).join("\n") } },
+            ...(more ? [{ type: "context", elements: [{ type: "mrkdwn",
+              text: `...and ${more} more, full queue in the triage report` }] }] : []),
+          ] }
+      : { text };
+    return { owner, count: list.length, shown: shown.length,
+      truncated: more, overdue, dueSoon,
+      indices: list.map(q => q.index), text, payload };
+  }).sort((a, b) => b.overdue - a.overdue || b.count - a.count ||
+    a.owner.localeCompare(b.owner));
+  return { channel, minSeverity, maxPerOwner,
+    ...(hasField(input, "asOf") ? { asOf: parseIsoDate(input.asOf, "asOf").day } : {}),
+    summary: { uniqueReports: items.length, notified: kept.length,
+      filteredOut, owners: payloads.length,
+      overdue: kept.filter(q => q.slaStatus === "overdue").length },
+    payloads, warnings, failed, dropped, errors,
+    note: "payloads only, nothing is sent; owners come from the " +
+      "owners map (route-owners rules) or everyone lands in " +
+      "\"unassigned\". titles are escaped for slack mrkdwn, " +
+      "so a report title cannot ping the channel" };
 }

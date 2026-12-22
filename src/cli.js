@@ -3,7 +3,7 @@
 // 一份 reports.json 进来，队列出去。json 给脚本，md 贴周报，
 // csv 扔表格。零依赖，node 直接跑。
 import { readFileSync } from "node:fs";
-import { scoreVuln, triageBatch, compareBatches, importSarif, exportSarif, importCsv, exportJiraCsv, routeOwners, planFixSprint, exportReport, exceptionRegister, trendReport, triageQuality, slaForecast, componentRisk, exposureSummary } from "./lib/triage.js";
+import { scoreVuln, triageBatch, compareBatches, importSarif, exportSarif, importCsv, exportJiraCsv, routeOwners, planFixSprint, exportReport, exceptionRegister, trendReport, triageQuality, slaForecast, componentRisk, exposureSummary, notificationPayloads } from "./lib/triage.js";
 
 const HELP = `vulntriage — score and rank Android vuln reports, locally
 
@@ -11,6 +11,7 @@ usage:
   vulntriage batch <reports.json|reports.jsonl|results.sarif|export.csv|-> [--as-of YYYY-MM-DD] [--format json|md|csv|sarif|jira-csv|report]
              [--owners owners.json] [--capacity N] [--exceptions exceptions.json --as-of YYYY-MM-DD] [--quality]
              [--sla-forecast --as-of YYYY-MM-DD [--horizon-days N]] [--component-risk [--top N]] [--exposure]
+             [--notify [--owners owners.json] [--channel slack|generic] [--min-severity High] [--max-per-owner 5]]
   vulntriage batch --example [--as-of YYYY-MM-DD] [--format json|md|csv|sarif]
   vulntriage batch <after.json> --compare <before.json> [--format json|md|csv]
              [--as-of-before YYYY-MM-DD] [--as-of-after YYYY-MM-DD] [--threshold 0.4]
@@ -64,6 +65,11 @@ them (max score, overdue, count), --top N rows (default
 unguarded export, no user interaction, privilege
 escalation, and the open-door combo. unstated is unknown,
 never safe.
+--notify builds ready-to-send payloads per owner (slack
+Block Kit or --channel generic plain text), High and above
+by default (--min-severity moves the line). add --owners to
+group by owner, without it everyone is unassigned. it only
+generates payloads, nothing is sent.
 --owners owners.json assigns each unique report by component
 class ({"installer-ota":"alice","default":["bob","carol"]}),
 pools split by load. --capacity N plans the sprint: overdue
@@ -390,6 +396,16 @@ function exposureMd(r) {
   return lines.join("\n") + "\n";
 }
 
+function notifyMd(r) {
+  const lines = [`# notifications: ${r.summary.notified} of ${r.summary.uniqueReports} unique ` +
+    `at ${r.minSeverity}+, ${r.summary.owners} payload(s), ${r.summary.filteredOut} filtered out ` +
+    `(${r.channel}${r.asOf ? ", as of " + r.asOf : ""})`, ""];
+  for (const x of r.payloads)
+    lines.push(`## ${mdCell(x.owner)} (${x.count})`, "", "```", x.text, "```", "");
+  if (r.warnings.length) lines.push(...r.warnings.map(w => `- warning: ${mdCell(w)}`));
+  return lines.join("\n") + "\n";
+}
+
 const [cmd, ...rest] = process.argv.slice(2);
 if (!cmd || cmd === "--help" || cmd === "-h" || cmd === "help") {
   process.stdout.write(HELP);
@@ -404,6 +420,7 @@ let ownersFile = null, capacity, exceptionsFile = null, quality = false;
 let slaForecastFlag = false, horizonDays;
 let componentRiskFlag = false, topN;
 let exposureFlag = false;
+let notifyFlag = false, channel, minSeverity, maxPerOwner;
 for (let i = 0; i < rest.length; i++) {
   const a = rest[i];
   if (a === "--as-of") asOf = rest[++i] ?? fail("--as-of needs a date", 2);
@@ -426,6 +443,10 @@ for (let i = 0; i < rest.length; i++) {
   else if (a === "--component-risk") componentRiskFlag = true;
   else if (a === "--top") topN = rest[++i] ?? fail("--top needs a number of rows", 2);
   else if (a === "--exposure") exposureFlag = true;
+  else if (a === "--notify") notifyFlag = true;
+  else if (a === "--channel") channel = rest[++i] ?? fail("--channel needs slack|generic", 2);
+  else if (a === "--min-severity") minSeverity = rest[++i] ?? fail("--min-severity needs a severity", 2);
+  else if (a === "--max-per-owner") maxPerOwner = rest[++i] ?? fail("--max-per-owner needs a number", 2);
   else if (a.startsWith("--")) fail(`unknown option: ${a}`, 2);
   else if (!file) file = a;
   else fail(`unexpected argument: ${a}`, 2);
@@ -443,7 +464,7 @@ if (cmd === "trend" && asOf)
   fail("trend snapshots carry their own asOf each, drop --as-of", 2);
 if (compareFile && cmd !== "batch") fail("--compare only works with batch", 2);
 if (includeSuppressed && cmd !== "batch") fail("--include-suppressed only works with batch (SARIF input)", 2);
-if ((format === "sarif" || format === "jira-csv" || format === "report" || ownersFile || capacity !== undefined || exceptionsFile || quality || slaForecastFlag || componentRiskFlag || exposureFlag) && compareFile)
+if ((format === "sarif" || format === "jira-csv" || format === "report" || ownersFile || capacity !== undefined || exceptionsFile || quality || slaForecastFlag || componentRiskFlag || exposureFlag || notifyFlag) && compareFile)
   fail(`--format ${format} exports one batch, --compare diffs two: drop one`, 2);
 if (keepDuplicates && format !== "sarif" && format !== "jira-csv")
   fail("--keep-duplicates only applies to --format sarif/jira-csv", 2);
@@ -451,14 +472,18 @@ if (includeClosed && cmd !== "batch")
   fail("--include-closed only works with batch (CSV input)", 2);
 if (projectKey && format !== "jira-csv")
   fail("--project-key only applies to --format jira-csv", 2);
-if ((ownersFile || capacity !== undefined || exceptionsFile || quality || slaForecastFlag || componentRiskFlag || exposureFlag) && cmd !== "batch")
-  fail("--owners/--capacity/--exceptions/--quality/--sla-forecast/--component-risk/--exposure only work with batch", 2);
-if ([ownersFile, capacity !== undefined, exceptionsFile, quality, slaForecastFlag, componentRiskFlag, exposureFlag].filter(Boolean).length > 1)
-  fail("--owners assigns, --capacity plans, --exceptions checks the register, --quality grades reports, --sla-forecast forecasts breaches, --component-risk ranks components, --exposure counts reachability: one at a time", 2);
-if ((quality || slaForecastFlag || componentRiskFlag || exposureFlag) && format === "report")
-  fail("--quality/--sla-forecast/--component-risk/--exposure grade/forecast/rank/count reports, --format report writes the weekly: drop one", 2);
-if ((ownersFile || capacity !== undefined || exceptionsFile || quality || slaForecastFlag || componentRiskFlag || exposureFlag) && !["json", "md"].includes(format))
-  fail("--owners/--capacity/--exceptions/--quality/--sla-forecast/--component-risk/--exposure output json or md", 2);
+if ((ownersFile || capacity !== undefined || exceptionsFile || quality || slaForecastFlag || componentRiskFlag || exposureFlag || notifyFlag) && cmd !== "batch")
+  fail("--owners/--capacity/--exceptions/--quality/--sla-forecast/--component-risk/--exposure/--notify only work with batch", 2);
+if ([capacity !== undefined, exceptionsFile, quality, slaForecastFlag, componentRiskFlag, exposureFlag].filter(Boolean).length > 1 ||
+    (notifyFlag && [capacity !== undefined, exceptionsFile, quality, slaForecastFlag, componentRiskFlag, exposureFlag].some(Boolean)) ||
+    (ownersFile && !notifyFlag && [capacity !== undefined, exceptionsFile, quality, slaForecastFlag, componentRiskFlag, exposureFlag].some(Boolean)))
+  fail("--owners assigns (or groups --notify), --capacity plans, --exceptions checks the register, --quality grades reports, --sla-forecast forecasts breaches, --component-risk ranks components, --exposure counts reachability, --notify builds payloads: one at a time, --owners+--notify excepted", 2);
+if ((channel !== undefined || minSeverity !== undefined || maxPerOwner !== undefined) && !notifyFlag)
+  fail("--channel/--min-severity/--max-per-owner only apply to --notify", 2);
+if ((quality || slaForecastFlag || componentRiskFlag || exposureFlag || notifyFlag) && format === "report")
+  fail("--quality/--sla-forecast/--component-risk/--exposure/--notify grade/forecast/rank/count/notify, --format report writes the weekly: drop one", 2);
+if ((ownersFile || capacity !== undefined || exceptionsFile || quality || slaForecastFlag || componentRiskFlag || exposureFlag || notifyFlag) && !["json", "md"].includes(format))
+  fail("--owners/--capacity/--exceptions/--quality/--sla-forecast/--component-risk/--exposure/--notify output json or md", 2);
 if (slaForecastFlag && !asOf)
   fail("--sla-forecast needs --as-of YYYY-MM-DD (forecast from a date you pass, not the clock)", 2);
 if (horizonDays !== undefined && !slaForecastFlag)
@@ -603,7 +628,7 @@ try {
       fail("--include-suppressed only applies to SARIF input", 2);
     if (includeClosed && !afterSide.csv)
       fail("--include-closed only applies to CSV input", 2);
-    if (format === "report" || ownersFile || capacity !== undefined || exceptionsFile || quality || slaForecastFlag || componentRiskFlag || exposureFlag) {
+    if (format === "report" || ownersFile || capacity !== undefined || exceptionsFile || quality || slaForecastFlag || componentRiskFlag || exposureFlag || notifyFlag) {
       let owners, exceptions;
       if (ownersFile) {
         try { owners = JSON.parse(readFileSync(ownersFile, "utf8")); }
@@ -619,6 +644,11 @@ try {
       }
       const out = format === "report"
         ? exportReport({ reports, ...(asOf ? { asOf } : {}) })
+        : notifyFlag
+          ? notificationPayloads({ reports, ...(ownersFile ? { owners } : {}),
+              ...(asOf ? { asOf } : {}), ...(channel ? { channel } : {}),
+              ...(minSeverity ? { minSeverity } : {}),
+              ...(maxPerOwner !== undefined ? { maxPerOwner: Number(maxPerOwner) } : {}) })
         : ownersFile
           ? routeOwners({ reports, owners, ...(asOf ? { asOf } : {}) })
           : exceptionsFile
@@ -656,16 +686,19 @@ try {
         if (g.top) g.top.index = remap(g.top.index);
       }
       for (const x of out.results || []) x.index = remap(x.index);
+      for (const x of out.payloads || []) x.indices = x.indices.map(remap);
       for (const e of out.entries || [])
         for (const m of e.matches) m.index = remap(m.index);
       for (const r of out.reminders || []) r.matches = r.matches.map(remap);
       process.stdout.write(format === "report" ? out.markdown
-        : format === "md" ? (ownersFile ? routeMd(out)
+        : format === "md" ? (notifyFlag ? notifyMd(out)
+          : ownersFile ? routeMd(out)
           : exceptionsFile ? exceptionMd(out)
           : quality ? qualityMd(out)
           : slaForecastFlag ? forecastMd(out)
           : componentRiskFlag ? componentRiskMd(out)
-          : exposureFlag ? exposureMd(out) : planMd(out))
+          : exposureFlag ? exposureMd(out)
+          : notifyFlag ? notifyMd(out) : planMd(out))
         : JSON.stringify(out, null, 2) + "\n");
       const failed = (out.failed || 0) + lineErrors.length +
         (afterSide.csv?.rowErrors.length || 0);

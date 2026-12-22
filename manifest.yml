@@ -25,6 +25,7 @@ modules:
         - sla-forecast
         - component-risk
         - exposure-summary
+        - notification-payloads
   action:
     - key: score-vuln
       name: Score Android vulnerability
@@ -390,6 +391,24 @@ modules:
       inputs:
         reports: { title: Reports JSON array as string, type: string, required: true, description: "JSON array of reports as a string" }
         asOf: { title: As-of date (ISO, for SLA status), type: string, required: false, description: "ISO date to judge overdue against, e.g. 2026-12-23; adds openDoorOverdue" }
+    - key: notification-payloads
+      name: Notification payloads per owner
+      function: notifyFn
+      actionVerb: GET
+      description: >
+        Build ready-to-send notification payloads grouped by owner
+        (owners map, route-owners rules; no owners means one
+        unassigned payload). Slack Block Kit or generic plain text.
+        Only reports at minSeverity or above (default High) are
+        included, filtered ones counted. Generates payloads only,
+        sends nothing. Report titles are escaped for Slack mrkdwn.
+      inputs:
+        reports: { title: Reports JSON array as string, type: string, required: true, description: "JSON array of reports as a string" }
+        owners: { title: Owners JSON object as string, type: string, required: false, description: "JSON object mapping component class to owner name or list, default catches the rest" }
+        asOf: { title: As-of date (ISO, for SLA status), type: string, required: false, description: "ISO date to judge SLA overdue/due-soon against, e.g. 2026-12-23" }
+        channel: { title: "Channel (slack/generic)", type: string, required: false, description: "slack for Block Kit payload, generic for plain text, default slack" }
+        minSeverity: { title: Minimum severity, type: string, required: false, description: "Only notify at or above this severity: Critical/High/Medium/Low/Informational, default High" }
+        maxPerOwner: { title: Max reports per owner, type: number, required: false, description: "Reports listed per payload, default 5, max 20; the rest are counted" }
   function:
     - key: scoreVulnFn
       handler: index.scoreVulnAction
@@ -435,6 +454,8 @@ modules:
       handler: index.componentRiskAction
     - key: exposureFn
       handler: index.exposureSummaryAction
+    - key: notifyFn
+      handler: index.notificationPayloadsAction
 permissions:
   # 只建单、从不读单，write 就够了（以前还带 read，权限过宽）
   scopes:

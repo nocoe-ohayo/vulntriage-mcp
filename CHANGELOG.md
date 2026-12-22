@@ -1,5 +1,22 @@
 # changelog
 
+## 3.18.0
+
+- 23rd tool `notification-payloads`: queue is ranked and
+  routed, now people have to hear about it. payloads
+  grouped by owner (owners map, route-owners rules; no
+  owners = one unassigned payload), Slack Block Kit or
+  generic plain text, High+ by default with the filtered
+  ones counted, per-owner cap with the rest counted.
+  report titles are escaped for Slack mrkdwn, so a title
+  cannot ping the channel. generates only, sends nothing
+- cli: `batch reports.json --notify [--owners owners.json]
+  [--channel slack|generic] [--min-severity High]
+  [--max-per-owner 5]` (json/md)
+- deployed Forge is still 3.2.1 (7 tools), this is local
+  until the next `forge deploy`
+- 229 tests
+
 ## 3.17.0
 
 - `examples/` end to end, one command: `npm run example`.
