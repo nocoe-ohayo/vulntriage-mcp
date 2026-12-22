@@ -16,6 +16,9 @@ modules:
         - export-sarif
         - import-csv
         - export-jira-csv
+        - route-owners
+        - plan-fix-sprint
+        - export-report
   action:
     - key: score-vuln
       name: Score Android vulnerability
@@ -246,6 +249,48 @@ modules:
         asOf: { title: As-of date (ISO, for SLA status), type: string, required: false, description: "ISO date to judge SLA status against; rides in the description" }
         uniqueOnly: { title: Collapse duplicates (default true), type: boolean, required: false, description: "Collapse duplicate clusters to one row; false exports every report" }
         projectKey: { title: Jira project key, type: string, required: false, description: "Adds a Project Key column, e.g. SEC; omit to pick the project at import time" }
+    - key: route-owners
+      name: Route reports to owners
+      function: routeFn
+      actionVerb: GET
+      description: >
+        Assign each unique report to an owner by component class.
+        owners maps class to a name or a pool of names, "default"
+        catches the rest. Pools split by current load, duplicate
+        clusters assign once to the representative. Unknown class
+        keys come back as warnings, never silently ignored.
+      inputs:
+        reports: { title: Reports JSON array as string, type: string, required: true, description: "JSON array of reports as a string" }
+        owners: { title: Owners JSON object as string, type: string, required: true, description: "JSON object mapping component class to owner name or list of names, e.g. {\"installer-ota\":\"alice\",\"default\":\"dave\"}" }
+        asOf: { title: As-of date (ISO, for SLA status), type: string, required: false, description: "ISO date to judge SLA overdue/due-soon against, e.g. 2026-12-23" }
+    - key: plan-fix-sprint
+      name: Plan fix sprint by capacity
+      function: planFn
+      actionVerb: GET
+      description: >
+        Pick what fits this sprint from a batch: capacity in effort
+        points (default Critical 5, High 3, Medium 2, Low 1,
+        overridable per severity), overdue first then score,
+        duplicate clusters take one slot. Deferred items that are
+        overdue or due soon are flagged as SLA at risk.
+      inputs:
+        reports: { title: Reports JSON array as string, type: string, required: true, description: "JSON array of reports as a string" }
+        capacity: { title: Capacity (effort points), type: number, required: true, description: "Effort points available this sprint" }
+        effortBySeverity: { title: Effort by severity JSON object as string, type: string, required: false, description: "JSON object overriding effort per severity, e.g. {\"Critical\":8}" }
+        asOf: { title: As-of date (ISO, for SLA status), type: string, required: false, description: "ISO date to judge SLA overdue/due-soon against, e.g. 2026-12-23" }
+    - key: export-report
+      name: Export markdown triage report
+      function: reportFn
+      actionVerb: GET
+      description: >
+        Markdown triage report for Confluence or a Jira comment:
+        severity and SLA summary, unique queue top 20, duplicate
+        clusters, and which fields keep going missing. No date is
+        invented; pass asOf to stamp the report.
+      inputs:
+        reports: { title: Reports JSON array as string, type: string, required: true, description: "JSON array of reports as a string" }
+        asOf: { title: As-of date (ISO), type: string, required: false, description: "ISO date the report is as of; omitted means no date line" }
+        title: { title: Report title, type: string, required: false, description: "Report title, default Vuln triage report" }
   function:
     - key: scoreVulnFn
       handler: index.scoreVulnAction
@@ -273,6 +318,12 @@ modules:
       handler: index.importCsvAction
     - key: jiraCsvFn
       handler: index.exportJiraCsvAction
+    - key: routeFn
+      handler: index.routeOwnersAction
+    - key: planFn
+      handler: index.planFixSprintAction
+    - key: reportFn
+      handler: index.exportReportAction
 permissions:
   # 只建单、从不读单，write 就够了（以前还带 read，权限过宽）
   scopes:

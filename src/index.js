@@ -15,6 +15,9 @@ export const importSarifAction = handlers.importSarifAction;
 export const exportSarifAction = handlers.exportSarifAction;
 export const importCsvAction = handlers.importCsvAction;
 export const exportJiraCsvAction = handlers.exportJiraCsvAction;
+export const routeOwnersAction = handlers.routeOwnersAction;
+export const planFixSprintAction = handlers.planFixSprintAction;
+export const exportReportAction = handlers.exportReportAction;
 
 export async function generateJiraIssueAction(payload) {
   return handlers.generateJiraIssueAction(payload, (body) =>

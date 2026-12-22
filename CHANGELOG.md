@@ -1,5 +1,27 @@
 # changelog
 
+## 3.10.0
+
+- 14th-16th tools, the stuff after the queue: `route-owners`
+  assigns each unique report by component class (pool owners
+  split by current load, `default` catches the rest, typo'd
+  class keys warn instead of silently never matching),
+  `plan-fix-sprint` picks what fits a capacity in effort
+  points (overdue first, then score; an item that doesn't fit
+  defers and smaller ones behind it fill the gap; deferred
+  overdue/due-soon flagged SLA at risk), `export-report`
+  writes the markdown weekly report (severity/SLA summary,
+  unique queue top 20, duplicate clusters, missing-field
+  tally, no invented date)
+- cli: `--owners owners.json`, `--capacity N`,
+  `--format report`
+- classify: `InstallService` now lands in installer-ota
+  (install keyword), it used to fall through to plain service
+  and get generic remediation
+- deployed Forge is still 3.2.1 (7 tools), this is local
+  until the next `forge deploy`
+- 171 tests
+
 ## 3.9.0
 
 - 12th + 13th tools, CSV both ways. triage people live in

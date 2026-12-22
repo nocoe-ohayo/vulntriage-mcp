@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // 本地 stdio 版 MCP，没有 Atlassian 站点也能试。
-// 工具列表跟 manifest 里那 13 个保持一致，加工具记得两边都加。
-import { scoreVuln, classifyComponent, suggestRemediation, generateJiraIssue, triageBatch, exportCvss, findDuplicates, mapCwe, compareBatches, importSarif, exportSarif, importCsv, exportJiraCsv, VERSION } from "./lib/triage.js";
+// 工具列表跟 manifest 里那 16 个保持一致，加工具记得两边都加。
+import { scoreVuln, classifyComponent, suggestRemediation, generateJiraIssue, triageBatch, exportCvss, findDuplicates, mapCwe, compareBatches, importSarif, exportSarif, importCsv, exportJiraCsv, routeOwners, planFixSprint, exportReport, VERSION } from "./lib/triage.js";
 
 // inputSchema 以前是空 object，客户端根本不知道该传什么。
 // 字段跟 manifest 的 inputs 对齐，枚举写进 schema 让客户端先拦一层。
@@ -113,6 +113,38 @@ const TOOLS = {
       uniqueOnly: bool("Collapse duplicate clusters to one row (default true)"),
       projectKey: str("Adds a Project Key column, e.g. SEC") },
       ["reports"]) },
+  route_owners: { fn: routeOwners, required: ["reports", "owners"],
+    description: "Assign each unique report to an owner by component class (owners map class -> name or pool of names, \"default\" catches the rest); pools split by current load, duplicates assign once",
+    inputSchema: schema({
+      reports: { anyOf: [
+        { type: "array", maxItems: 100, items: { type: "object", properties: reportProps } },
+        { type: "string", description: "JSON array as string (same as Forge action)" }] },
+      owners: { anyOf: [
+        { type: "object", description: "Map of component class to owner name or list of names, e.g. {\"installer-ota\": \"alice\", \"default\": [\"bob\", \"carol\"]}" },
+        { type: "string", description: "Same map as a JSON string (Forge action style)" }] },
+      asOf: str("ISO date to judge SLA overdue/due-soon against") },
+      ["reports", "owners"]) },
+  plan_fix_sprint: { fn: planFixSprint, required: ["reports", "capacity"],
+    description: "Pick what fits this sprint: capacity in effort points, overdue first then score, duplicates take no slot, deferred SLA risks flagged",
+    inputSchema: schema({
+      reports: { anyOf: [
+        { type: "array", maxItems: 100, items: { type: "object", properties: reportProps } },
+        { type: "string", description: "JSON array as string (same as Forge action)" }] },
+      capacity: { type: "number", description: "Effort points available this sprint" },
+      effortBySeverity: { anyOf: [
+        { type: "object", description: "Override effort per severity, default Critical 5 / High 3 / Medium 2 / Low 1 / Informational 1" },
+        { type: "string", description: "Same object as a JSON string (Forge action style)" }] },
+      asOf: str("ISO date to judge SLA overdue/due-soon against") },
+      ["reports", "capacity"]) },
+  export_report: { fn: exportReport, required: ["reports"],
+    description: "Markdown triage report for Confluence/Jira comments: severity + SLA summary, unique queue top 20, duplicate clusters, missing-field tally",
+    inputSchema: schema({
+      reports: { anyOf: [
+        { type: "array", maxItems: 100, items: { type: "object", properties: reportProps } },
+        { type: "string", description: "JSON array as string (same as Forge action)" }] },
+      asOf: str("ISO date the report is as of (shown in the report; omitted = no date line)"),
+      title: str("Report title, default \"Vuln triage report\"") },
+      ["reports"]) },
 };
 // 字符串形式的 reports/candidates/report 跟 Forge handler 一样兜底解析。
 // 解析失败就报错，别静默空批（跟 handler 那边一个口径）。
@@ -126,7 +158,9 @@ function normalizeArgs(name, args) {
       : a[key] && typeof a[key] === "object" && !Array.isArray(a[key]);
     if (!ok) throw new Error(`${key} must be a JSON ${kind}`);
   };
-  if (name === "triage_batch" || name === "export_sarif" || name === "export_jira_csv") parse("reports", "array");
+  if (["triage_batch", "export_sarif", "export_jira_csv", "route_owners", "plan_fix_sprint", "export_report"].includes(name)) parse("reports", "array");
+  if (name === "route_owners") parse("owners", "object");
+  if (name === "plan_fix_sprint") parse("effortBySeverity", "object");
   if (name === "import_sarif") parse("sarif", "object");
   if (name === "compare_batches") { parse("before", "array"); parse("after", "array"); }
   if (name === "find_duplicates") { parse("report", "object"); parse("candidates", "array"); parse("reports", "array"); }

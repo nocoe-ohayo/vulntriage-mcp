@@ -22,7 +22,7 @@ bro 这是同一个 bug。三个工单。而且人们还在吵严重程度。
 所以我给 Codegeist 2026 做了这个。Apps for Software Teams。
 也在冲 Atlassian MCP 奖。
 
-13 个 MCP 工具。Rovo agent 在 Jira 里调它们。给报告打分。
+16 个 MCP 工具。Rovo agent 在 Jira 里调它们。给报告打分。
 查重。算 CVSS。起草 jira issue。
 
 打分是规则。我写的。不是 LLM。同样的报告，同样的分，
@@ -42,7 +42,7 @@ impact 都没填。没事，默认值顶上，它会明说。
 
 ## 工具
 
-Forge `rovo:mcp` 模块。13 个工具。
+Forge `rovo:mcp` 模块。16 个工具。
 
 | 工具 | 它干啥 |
 |---|---|
@@ -59,6 +59,9 @@ Forge `rovo:mcp` 模块。13 个工具。
 | `export-sarif` | 一批报告进，SARIF 2.1.0 log 出，喂 GitHub code scanning / 任何吃 SARIF 的。rule 按扫描器标的 CWE（再导出时），没有就首选 CWE 候选，再没有就组件类。CVSS 3.1 当 `security-severity`，score/SLA/CWE 候选进 result properties。重复默认折叠成一条。位置只写报告里真有的文件/组件，不编 |
 | `import-csv` | CSV 表格进（Jira issue 导出、HackerOne/Bugcrowd 导出、自己的 spreadsheet），排好序的队列出。表头别名映射（有 `Description` 时 Jira 的 `Summary` 是标题），分隔符嗅探（逗号/分号/tab），closed/resolved/duplicate 行跳过并计数，不认识的列列出来不猜，队列 index 是表格行号 |
 | `export-jira-csv` | 一批报告进，Jira CSV importer 的 CSV 出：一行一张单，`Summary`/`Description`/`Issue Type`/`Priority`/`Labels`/`Component/s`，能直接批量建单。重复默认折叠成代表，公式注入的格子先挡住。只生成文件，导入是你在 Jira 里的显式一步 |
+| `route-owners` | 一批报告 + owners 映射进，分派结果出。按组件类给负责人（池子按当前负载分），`default` 兜底，重复只分派一次，类名打错进 warnings 不静默吞 |
+| `plan-fix-sprint` | 一批报告 + capacity（effort 点数）进，这周修哪些出。逾期的先、再按分数，默认 Critical 5 / High 3 / Medium 2 / Low 1，可覆盖。装不下的先放一边，后面小点的还能塞进剩余容量。排不进去又逾期/临期的标 SLA at risk |
+| `export-report` | 一批报告进，markdown triage 周报出，贴 Confluence / Jira 评论。严重度 + SLA 汇总、唯一队列前 20、重复簇、哪些字段老是没人填。不编日期，给 `asOf` 才盖日期 |
 
 分数看：impact、exploitability、导出没权限、用户交互、
 提权、持久化、版本扩散。
@@ -119,7 +122,7 @@ en–en、zh–zh、zh–en。难负例在里面。
 不需要 Atlassian 账号。Node.js ≥ 20。
 
 ```bash
-npm test            # 162 个单元测试。CVSS 向量、handler、MCP 冒烟、查重 eval、CLI、模糊输入
+npm test            # 171 个单元测试。CVSS 向量、handler、MCP 冒烟、查重 eval、CLI、模糊输入
 npm run demo        # 5 份示例报告，故意乱的。打分、查重、队列、jira 草稿头、SARIF 导入+导出
 npm run mcp:local   # stdio MCP server。把 MCP 客户端指过来
 npm run eval:dedupe # 40 对标注的 precision/recall
@@ -127,7 +130,7 @@ npm run eval:dedupe # 40 对标注的 precision/recall
 
 命名那事：Forge/Rovo 工具用连字符。`score-vuln`。
 那是 Forge action-key 风格。本地 MCP 用下划线。`score_vuln`。
-正常 MCP 惯例。同样的 13 个工具。同样的函数。只是拼写不同。
+正常 MCP 惯例。同样的 16 个工具。同样的函数。只是拼写不同。
 
 ## 命令行，给人用的
 
@@ -145,6 +148,9 @@ node src/cli.js batch this-week.sarif --compare last-week.sarif --format md
 node src/cli.js batch reports.json --format sarif > results.sarif
 node src/cli.js batch jira-export.csv --format md
 node src/cli.js batch reports.json --format jira-csv --project-key SEC > import.csv
+node src/cli.js batch reports.json --owners owners.json --format md
+node src/cli.js batch reports.json --capacity 13 --as-of 2026-12-23 --format md
+node src/cli.js batch reports.json --format report --as-of 2026-12-23 > weekly.md
 ```
 
 json 给脚本。md 贴周报。csv 扔表格。
@@ -270,7 +276,7 @@ forge install --site <your-site>.atlassian.net --product Jira -e production
 
 问同样的事：*"Score this report: exported ContactsProvider, no permission guard, high impact, functional exploit."*
 
-版本：`package.json` 现在 3.9.0，本地版加了 `import-sarif`/`export-sarif`/`import-csv`/`export-jira-csv` 和 CLI。线上 Forge 还是 3.2.1 的 7 工具版，下次 `forge deploy` 才上去。
+版本：`package.json` 现在 3.10.0，本地版 16 个工具（最新 `route-owners`/`plan-fix-sprint`/`export-report`）加 CLI。线上 Forge 还是 3.2.1 的 7 工具版，下次 `forge deploy` 才上去。
 跟部署的 Forge 版本走，7 工具构建。Forge 每次 `forge deploy`
 分配自己的部署版本号。重新部署后 console 可能显示更新的
 数字，直到 package.json 升。`manifest.yml` 的工具面是事实来源。
@@ -292,7 +298,7 @@ commit 历史里有。
 ## 代码布局
 
 ```
-manifest.yml        rovo:mcp 模块 + 13 个 action，只写 jira-work scope
+manifest.yml        rovo:mcp 模块 + 16 个 action，只写 jira-work scope
 src/index.js        Forge 入口。把真 Jira 创建接进 handler
 src/handlers.js     handler 逻辑。JSON 字符串回退、草稿 vs 创建闸门
 src/lib/triage.js   纯核心。打分/CVSS/查重/修复。没 I/O

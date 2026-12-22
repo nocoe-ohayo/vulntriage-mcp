@@ -10,7 +10,7 @@ const EXPLOITABILITY = { theoretical: 0.3, poc: 0.6, functional: 0.85, weaponize
 export const MAX_BATCH = 100;
 // SARIF driver / MCP serverInfo 报的版本，跟 package.json 一起 bump，
 // test 里盯着两边对齐，别只改一边。
-export const VERSION = "3.9.0";
+export const VERSION = "3.10.0";
 const MAX_OUT = 50; // pairs/matches 最多回 50 条，100 条全同就是 4950 对，全塞回去 agent 上下文先爆了
 const MAX_TITLE = 255;      // Jira summary 上限就是 255
 const MAX_SUMMARY = 5000;   // description 里 summary 段的截断
@@ -142,7 +142,7 @@ export function classifyComponent(rawInput = {}) {
   // remediation 给的全是 SQL 那套，完全跑偏。zip/archive 同理，
   // ZipSlipService 以前就是个普通 service。
   const rules = [
-    [["package", "installer", "ota", "update", "externalapi"], "installer-ota", "Silent install / update integrity surface"],
+    [["package", "installer", "install", "ota", "update", "externalapi"], "installer-ota", "Silent install / update integrity surface"],
     [["tee", "keystore", "keymaster", "gatekeeper", "biometric"], "tee-security", "Trusted execution / credential surface"],
     [["telecom", "ims", "ril", "baseband", "modem"], "telecom", "Telephony stack surface"],
     [["bluetooth", "wifi", "nfc", "uwb"], "wireless", "Proximity attack surface"],
@@ -2219,4 +2219,250 @@ export function exportJiraCsv(rawInput = {}) {
       "Labels/Component/s); labels semicolon-separated; duplicate clusters " +
       "collapse to the representative by default (uniqueOnly:false exports " +
       "every report); failed reports counted, not exported" };
+}
+
+// ---- 3.10: 分派 / 排期 / 周报 ----
+// 队列排完之后 triage 的人还要干三件事：这单归谁、这周修得完
+// 哪些、周报怎么写。以前全靠人肉。三个工具都吃同一批 reports，
+// 都先聚类去重（重复报告不占名额、不分派两次），都确定性。
+
+const KNOWN_CLASSES = ["installer-ota", "tee-security", "telecom",
+  "wireless", "archive-extraction", "native", "permission",
+  "content-provider", "broadcast-receiver", "activity-deeplink",
+  "service", "app-logic"];
+
+// 唯一洞队列：簇只留代表，其余成员挂在代表身上。
+function uniqueQueue(batch) {
+  const clusterByRep = new Map(batch.clusters.map(c =>
+    [c.representative, c.members]));
+  const inCluster = new Set(batch.clusters.flatMap(c => c.members));
+  return batch.queue
+    .filter(q => !inCluster.has(q.index) || clusterByRep.has(q.index))
+    .map(q => ({ ...q,
+      duplicateIndices: (clusterByRep.get(q.index) || [])
+        .filter(i => i !== q.index) }));
+}
+function batchOf(input, tool) {
+  if (input.reports === undefined || input.reports === null)
+    throw new Error(`${tool}: missing required field: reports`);
+  if (hasField(input, "asOf")) parseIsoDate(input.asOf, "asOf");
+  return triageBatch({ reports: input.reports,
+    ...(hasField(input, "asOf") ? { asOf: input.asOf } : {}) });
+}
+const queueItem = (q) => ({ index: q.index, title: q.title,
+  score: q.score, severity: q.severity, componentClass: q.componentClass,
+  ...(q.sla?.dueDate ? { slaDue: q.sla.dueDate } : {}),
+  ...(q.sla?.status ? { slaStatus: q.sla.status } : {}),
+  duplicateIndices: q.duplicateIndices });
+
+// owners 长这样：{"installer-ota": "alice",
+// "content-provider": ["bob", "carol"], "default": "dave"}
+// 类名写错不静默吞：进 warnings，不然 alice 永远等不到单还
+// 以为没活。池子里多个人时按当前负载分（单数 -> 分数和 ->
+// 池内顺序），同输入永远同分派，不搞随机轮询。
+export function routeOwners(rawInput = {}) {
+  const input = asObject(rawInput);
+  let owners = input.owners;
+  if (typeof owners === "string") {
+    try { owners = JSON.parse(owners); }
+    catch { throw new Error("owners must be a JSON object mapping component class to owner name(s)"); }
+  }
+  if (!owners || typeof owners !== "object" || Array.isArray(owners))
+    throw new Error("route-owners: missing required field: owners " +
+      "(object mapping component class to owner name or list of names, \"default\" catches the rest)");
+  const pools = new Map();
+  const warnings = [];
+  for (const [cls, raw] of Object.entries(owners)) {
+    const names = (Array.isArray(raw) ? raw : [raw])
+      .map(n => typeof n === "string" ? n.trim() : "")
+      .filter(Boolean);
+    if (!names.length)
+      throw new Error(`owners.${echo(cls)}: expected an owner name or non-empty list of names`);
+    if (cls !== "default" && !KNOWN_CLASSES.includes(cls))
+      warnings.push(`owners key "${truncate(cls, 60)}" is not a known component class ` +
+        `(${KNOWN_CLASSES.join("/")}/default); it will never match`);
+    pools.set(cls, [...new Set(names)]);
+  }
+  const batch = batchOf(input, "route-owners");
+  const load = {};
+  for (const names of pools.values())
+    for (const n of names)
+      if (!Object.hasOwn(load, n))
+        load[n] = { assigned: 0, critical: 0, high: 0, scoreSum: 0 };
+  const assignments = [], unassigned = [];
+  for (const q of uniqueQueue(batch)) {
+    const pool = pools.get(q.componentClass) || pools.get("default");
+    if (!pool) {
+      unassigned.push({ ...queueItem(q),
+        reason: `no owner for class ${q.componentClass} and no "default" owner` });
+      continue;
+    }
+    const owner = [...pool].sort((a, b) =>
+      load[a].assigned - load[b].assigned ||
+      load[a].scoreSum - load[b].scoreSum ||
+      pool.indexOf(a) - pool.indexOf(b))[0];
+    load[owner].assigned++;
+    load[owner].scoreSum += q.score;
+    if (q.severity === "Critical") load[owner].critical++;
+    if (q.severity === "High") load[owner].high++;
+    assignments.push({ ...queueItem(q), owner,
+      reason: pools.has(q.componentClass)
+        ? `class ${q.componentClass} routes to ${pool.join("/")}` +
+          (pool.length > 1 ? `, ${owner} least loaded` : "")
+        : `no route for class ${q.componentClass}, fell to default owner` });
+  }
+  return { assigned: assignments.length, unassigned: unassigned.length,
+    uniqueCount: batch.uniqueCount, count: batch.count,
+    failed: batch.failed, dropped: batch.dropped, errors: batch.errors,
+    assignments, unassignedList: unassigned, load, warnings,
+    note: "duplicate clusters assign once, to the representative; " +
+      "pool owners split by current load (count, then score sum), " +
+      "deterministic, no randomness" };
+}
+
+// 这周就这么多人力，修哪些。effort 默认按严重度拍（Critical 5
+// 点这种），调用方可以按档覆盖。排序：已逾期的先（越久越前），
+// 再按分数。贪心装：装不下的先放一边，继续看后面小点的能不能
+// 塞进剩余容量——不然一个 5 点的卡住，剩下 4 点全浪费。
+// deferred 里逾期/临期的单独标出来，那是排不进去要爆的 SLA。
+const DEFAULT_EFFORT = { Critical: 5, High: 3, Medium: 2, Low: 1, Informational: 1 };
+export function planFixSprint(rawInput = {}) {
+  const input = asObject(rawInput);
+  if (!hasField(input, "capacity"))
+    throw new Error("plan-fix-sprint: missing required field: capacity (effort points available)");
+  const capacity = parseCount(input.capacity, "capacity");
+  if (!(capacity > 0) || capacity > 10000)
+    throw new Error(`invalid capacity: ${echo(input.capacity)} (expected a number in (0, 10000])`);
+  const effort = { ...DEFAULT_EFFORT };
+  if (hasField(input, "effortBySeverity")) {
+    let raw = input.effortBySeverity;
+    if (typeof raw === "string") {
+      try { raw = JSON.parse(raw); }
+      catch { throw new Error("effortBySeverity must be a JSON object like {\"Critical\": 8}"); }
+    }
+    if (!raw || typeof raw !== "object" || Array.isArray(raw))
+      throw new Error("effortBySeverity must be an object like {\"Critical\": 8}");
+    for (const [k, v] of Object.entries(raw)) {
+      const sev = Object.keys(DEFAULT_EFFORT)
+        .find(s => s.toLowerCase() === k.trim().toLowerCase());
+      if (!sev)
+        throw new Error(`effortBySeverity.${echo(k)}: unknown severity ` +
+          `(expected ${Object.keys(DEFAULT_EFFORT).join("/")})`);
+      const n = parseCount(v, `effortBySeverity.${k}`);
+      if (n === undefined || n > 1000)
+        throw new Error(`invalid effortBySeverity.${echo(k)}: ${echo(v)} (expected 0-1000)`);
+      effort[sev] = n;
+    }
+  }
+  const batch = batchOf(input, "plan-fix-sprint");
+  const ordered = uniqueQueue(batch).sort((a, b) => {
+    const ao = a.sla?.status === "overdue", bo = b.sla?.status === "overdue";
+    if (ao !== bo) return ao ? -1 : 1;
+    if (ao && bo && a.sla.daysRemaining !== b.sla.daysRemaining)
+      return a.sla.daysRemaining - b.sla.daysRemaining;
+    return b.score - a.score ||
+      String(a.sla?.dueDate || "9999").localeCompare(String(b.sla?.dueDate || "9999")) ||
+      a.index - b.index;
+  });
+  let remaining = capacity;
+  const selected = [], deferred = [];
+  for (const q of ordered) {
+    const cost = effort[q.severity];
+    if (cost <= remaining) {
+      remaining -= cost;
+      selected.push({ ...queueItem(q), effort: cost });
+    } else {
+      deferred.push({ ...queueItem(q), effort: cost,
+        reason: `needs ${cost} effort, only ${remaining} left`,
+        ...(q.sla?.status === "overdue" || q.sla?.status === "due-soon"
+          ? { slaAtRisk: true } : {}) });
+    }
+  }
+  return { capacity, usedEffort: capacity - remaining, remainingEffort: remaining,
+    effortBySeverity: effort,
+    selectedCount: selected.length, deferredCount: deferred.length,
+    uniqueCount: batch.uniqueCount, count: batch.count,
+    failed: batch.failed, dropped: batch.dropped, errors: batch.errors,
+    selected, deferred,
+    deferredScoreSum: deferred.reduce((a, q) => a + q.score, 0),
+    slaAtRisk: deferred.filter(q => q.slaAtRisk).length,
+    note: "greedy by overdue-first then score; an item that does not " +
+      "fit is deferred and smaller items behind it can still fill the " +
+      "remaining capacity. effort points are a planning guess, " +
+      "override effortBySeverity with your own numbers" };
+}
+
+// 周报。贴 Confluence / Jira 评论 / 群里都行。数字全来自同一批
+// triage 结果，不另算一套。没给 asOf 就不写日期——核心不读系统
+// 时钟，报告里编个"今天"出来下周重跑就对不上了。
+const mdEscape = (v) => String(v ?? "")
+  .replace(/\s*\n\s*/g, " ").replace(/\|/g, "\\|");
+export function exportReport(rawInput = {}) {
+  const input = asObject(rawInput);
+  const batch = batchOf(input, "export-report");
+  const title = truncate(
+    String(hasField(input, "title") ? input.title : "Vuln triage report")
+      .replace(/\s*\n\s*/g, " ").trim(), 120) || "Vuln triage report";
+  const unique = uniqueQueue(batch);
+  const lines = [`# ${mdEscape(title)}`, ""];
+  if (hasField(input, "asOf"))
+    lines.push(`As of ${parseIsoDate(input.asOf, "asOf").day}.`, "");
+  lines.push(
+    `${batch.count} reports scored, ${batch.uniqueCount} unique ` +
+    `(${batch.count - batch.uniqueCount} duplicate reports collapsed)` +
+    (batch.failed ? `, ${batch.failed} failed to score` : "") +
+    (batch.dropped ? `, ${batch.dropped} non-report entries dropped` : "") + ".",
+    "");
+  const sevOrder = ["Critical", "High", "Medium", "Low", "Informational"];
+  lines.push("## Severity", "", "| Severity | Count |", "|---|---|");
+  for (const s of sevOrder)
+    if (batch.summary[s]) lines.push(`| ${s} | ${batch.summary[s]} |`);
+  if (!batch.count) lines.push("| (none) | 0 |");
+  lines.push("", "## SLA", "",
+    `- overdue: ${batch.slaSummary.overdue}`,
+    `- due soon (<= 7d): ${batch.slaSummary.dueSoon}`,
+    `- on track: ${batch.slaSummary.onTrack}`,
+    `- unknown (no reportedAt/asOf): ${batch.slaSummary.unknown}`, "");
+  lines.push("## Queue (unique, top 20)", "",
+    "| # | Score | Severity | CVSS 3.1 | SLA due | Status | Title |",
+    "|---|---|---|---|---|---|---|");
+  for (const q of unique.slice(0, 20))
+    lines.push(`| ${q.index} | ${q.score} | ${q.severity} | ` +
+      `${q.cvss.baseScore.toFixed(1)} | ${q.sla?.dueDate || "-"} | ` +
+      `${q.sla?.status || "-"} | ${mdEscape(q.title)}` +
+      (q.duplicateIndices.length
+        ? ` (+${q.duplicateIndices.length} duplicate${q.duplicateIndices.length > 1 ? "s" : ""})`
+        : "") + " |");
+  if (unique.length > 20)
+    lines.push("", `...and ${unique.length - 20} more unique reports not shown.`);
+  if (batch.clusters.length) {
+    lines.push("", "## Duplicate clusters", "");
+    for (const c of batch.clusters)
+      lines.push(`- representative #${c.representative}, ` +
+        `${c.size} reports: ${c.members.map(i => "#" + i).join(", ")}`);
+  }
+  // 完整度短板：哪几个字段老是没人填，周报里点名，下次收报告
+  // 就知道该催什么。只统计真缺的，不编。
+  const missingFreq = {};
+  for (const q of batch.queue)
+    for (const f of q.completeness?.missing || [])
+      missingFreq[f] = (missingFreq[f] || 0) + 1;
+  const missingTop = Object.entries(missingFreq)
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  if (missingTop.length) {
+    lines.push("", "## Missing fields (scored on defaults)", "");
+    for (const [f, n] of missingTop)
+      lines.push(`- ${f}: missing in ${n}/${batch.count} reports`);
+  }
+  if (batch.errors.length) {
+    lines.push("", "## Failed to score", "");
+    for (const e of batch.errors)
+      lines.push(`- #${e.index} ${mdEscape(e.title)}: ${mdEscape(e.error)}`);
+  }
+  lines.push("", "Scores are deterministic rules, same input same " +
+    "report. CWE/CVSS detail per report: score-vuln / export-cvss.");
+  return { format: "markdown", title, count: batch.count,
+    uniqueCount: batch.uniqueCount, summary: batch.summary,
+    slaSummary: batch.slaSummary, failed: batch.failed,
+    dropped: batch.dropped, markdown: lines.join("\n") + "\n" };
 }

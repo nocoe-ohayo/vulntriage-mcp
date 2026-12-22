@@ -1,4 +1,4 @@
-import { scoreVuln, generateJiraIssue, triageBatch, findDuplicates, compareBatches, importSarif, exportSarif, importCsv, exportJiraCsv } from "../src/lib/triage.js";
+import { scoreVuln, generateJiraIssue, triageBatch, findDuplicates, compareBatches, importSarif, exportSarif, importCsv, exportJiraCsv, routeOwners, planFixSprint, exportReport } from "../src/lib/triage.js";
 import reports from "./reports.json" with { type: "json" };
 import { readFileSync } from "node:fs";
 // .sarif 扩展名 node 的 json import 不认，老实读文件 parse
@@ -116,3 +116,22 @@ console.log(`\njira-csv export: ${jiraOut.exported} rows, ` +
   `${jiraOut.duplicatesCollapsed} duplicates collapsed`);
 console.log("  " + jiraOut.csv.split("\n")[0]);
 console.log(`  roundtrip import: ${importCsv({ csv: jiraOut.csv }).imported} back in`);
+
+// 队列排完还有三件事：归谁、这周修哪些、周报怎么写。
+const routed = routeOwners({ reports, asOf: "2026-12-23",
+  owners: { "installer-ota": "alice", "content-provider": "bob",
+    default: ["carol", "dave"] } });
+console.log(`\nroute owners: ${routed.assigned} assigned, ${routed.unassigned} unassigned`);
+for (const a of routed.assignments)
+  console.log(`  #${a.index} ${a.severity} ${a.score} -> ${a.owner} (${a.componentClass})`);
+const plan = planFixSprint({ reports, capacity: 8, asOf: "2026-12-23" });
+console.log(`\nsprint plan: ${plan.usedEffort}/${plan.capacity} effort, ` +
+  `${plan.selectedCount} in, ${plan.deferredCount} deferred, ${plan.slaAtRisk} SLA at risk`);
+for (const q of plan.selected)
+  console.log(`  in  #${q.index} ${q.severity} ${q.score} effort ${q.effort}`);
+for (const q of plan.deferred)
+  console.log(`  out #${q.index} ${q.severity} ${q.score} (${q.reason})`);
+const report = exportReport({ reports, asOf: "2026-12-23" });
+console.log(`\nmarkdown report: ${report.markdown.split("\n").length} lines, ` +
+  `${report.uniqueCount} unique of ${report.count}`);
+console.log(report.markdown.split("\n").slice(0, 6).join("\n"));
