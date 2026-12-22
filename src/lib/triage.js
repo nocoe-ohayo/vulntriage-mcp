@@ -10,7 +10,7 @@ const EXPLOITABILITY = { theoretical: 0.3, poc: 0.6, functional: 0.85, weaponize
 export const MAX_BATCH = 100;
 // SARIF driver / MCP serverInfo 报的版本，跟 package.json 一起 bump，
 // test 里盯着两边对齐，别只改一边。
-export const VERSION = "3.15.0";
+export const VERSION = "3.16.0";
 const MAX_OUT = 50; // pairs/matches 最多回 50 条，100 条全同就是 4950 对，全塞回去 agent 上下文先爆了
 const MAX_TITLE = 255;      // Jira summary 上限就是 255
 const MAX_SUMMARY = 5000;   // description 里 summary 段的截断
@@ -3095,4 +3095,118 @@ export function componentRisk(rawInput = {}) {
       "two spellings of one component are two rows. duplicates " +
       "collapse into their representative's component. ranked by " +
       "max score, then overdue, unique count, average score" };
+}
+
+// ---- 3.16: 暴露面汇总 ----
+// 分数把可达性揉进一个数里，汇总时反而看不见形状：
+// 到底几单是导出没守卫、几单不用用户点、几单能提权、
+// 几单三样全占（开着门还不用敲）。这里按唯一洞数这些
+// 组合，字段没写的进 unknown，不许当 false 充安全。
+// exposurePoints 就是把写明的因素数一遍：无守卫导出 3、
+// 守卫不明 1、不用交互 2、提权 2、持久化 1，摆明面上。
+export function exposureSummary(rawInput = {}) {
+  const input = asObject(rawInput);
+  const judged = hasField(input, "asOf");
+  const batch = batchOf(input, "exposure-summary");
+  const unique = uniqueQueue(batch);
+  const rawReports = Array.isArray(input.reports) ? input.reports : [];
+  const FIELDS = ["exported", "permissionGuard",
+    "requiresUserInteraction", "privilegeEscalation", "persistent"];
+  const fields = Object.fromEntries(FIELDS.map(f =>
+    [f, { true: 0, false: 0, unknown: 0 }]));
+  const rows = unique.map(q => {
+    let raw = rawReports[q.index] || {};
+    try { raw = expandFlags(raw); } catch { /* 打分失败的进不了 unique */ }
+    const v = {};
+    for (const f of FIELDS) {
+      try { v[f] = parseBool(raw[f], f); }
+      catch { v[f] = undefined; }
+      fields[f][v[f] === undefined ? "unknown" : String(v[f])]++;
+    }
+    const unguarded = v.exported === true && v.permissionGuard === false;
+    const guardUnknown = v.exported === true &&
+      v.permissionGuard === undefined;
+    const noUi = v.requiresUserInteraction === false;
+    const factors = [];
+    let points = 0;
+    if (unguarded) { points += 3; factors.push("exported, no permission guard"); }
+    else if (guardUnknown) { points += 1; factors.push("exported, guard not stated"); }
+    if (noUi) { points += 2; factors.push("no user interaction"); }
+    if (v.privilegeEscalation) { points += 2; factors.push("privilege escalation"); }
+    if (v.persistent) { points += 1; factors.push("persistent effect"); }
+    return { index: q.index, title: q.title, score: q.score,
+      severity: q.severity, componentClass: q.componentClass,
+      duplicateIndices: q.duplicateIndices,
+      ...(q.sla?.status ? { slaStatus: q.sla.status } : {}),
+      values: Object.fromEntries(FIELDS.map(f =>
+        [f, v[f] === undefined ? null : v[f]])),
+      unguardedExport: unguarded, guardUnknown, noUi,
+      openDoor: unguarded && noUi && v.privilegeEscalation === true,
+      exposurePoints: points, factors,
+      unknownFields: FIELDS.filter(f => v[f] === undefined) };
+  });
+  const combo = (id, label, pred) => {
+    const hit = rows.filter(pred);
+    return { id, label, count: hit.length,
+      indices: hit.map(r => r.index) };
+  };
+  const combos = [
+    combo("unguarded-export", "exported without permission guard",
+      r => r.unguardedExport),
+    combo("unguarded-no-ui", "unguarded export, no user interaction",
+      r => r.unguardedExport && r.noUi),
+    combo("unguarded-privesc", "unguarded export with privilege escalation",
+      r => r.unguardedExport && r.values.privilegeEscalation === true),
+    combo("open-door", "unguarded + no interaction + privilege escalation",
+      r => r.openDoor),
+    combo("no-user-interaction", "no user interaction needed", r => r.noUi),
+    combo("privilege-escalation", "privilege escalation",
+      r => r.values.privilegeEscalation === true),
+    combo("persistent", "persistent effect",
+      r => r.values.persistent === true),
+    combo("exported-guard-unknown", "exported, guard not stated",
+      r => r.guardUnknown),
+  ];
+  const classMap = new Map();
+  for (const r of rows) {
+    if (!classMap.has(r.componentClass))
+      classMap.set(r.componentClass, { componentClass: r.componentClass,
+        uniqueCount: 0, unguardedExport: 0, openDoor: 0, maxScore: 0 });
+    const c = classMap.get(r.componentClass);
+    c.uniqueCount++;
+    if (r.unguardedExport) c.unguardedExport++;
+    if (r.openDoor) c.openDoor++;
+    c.maxScore = Math.max(c.maxScore, r.score);
+  }
+  const byClass = [...classMap.values()].sort((a, b) =>
+    b.openDoor - a.openDoor || b.unguardedExport - a.unguardedExport ||
+    b.maxScore - a.maxScore ||
+    a.componentClass.localeCompare(b.componentClass));
+  const riskiest = [...rows]
+    .sort((a, b) => b.exposurePoints - a.exposurePoints ||
+      b.score - a.score || a.index - b.index)
+    .slice(0, 10)
+    .map(({ values, unguardedExport, guardUnknown, noUi, ...rest }) => rest);
+  const warnings = [];
+  if (fields.exported.unknown)
+    warnings.push(`${fields.exported.unknown} unique report(s) do not say ` +
+      "whether the component is exported; unknown is not not-exported");
+  const guardUnknown = combos.at(-1).count;
+  if (guardUnknown)
+    warnings.push(`${guardUnknown} exported report(s) do not state the ` +
+      "permission guard; counted apart from unguarded, not as safe");
+  return { ...(judged ? { asOf: parseIsoDate(input.asOf, "asOf").day } : {}),
+    summary: { uniqueReports: rows.length,
+      unguardedExport: combos[0].count, openDoor: combos[3].count,
+      openDoorOverdue: judged
+        ? rows.filter(r => r.openDoor && r.slaStatus === "overdue").length
+        : null,
+      exportedUnknown: fields.exported.unknown },
+    fields, combos, byClass, riskiest, warnings,
+    failed: batch.failed, dropped: batch.dropped,
+    note: "counts unique reports by reachability fields as stated " +
+      "(flags count); a field nobody wrote is unknown, never " +
+      "counted as false or safe. exposurePoints: unguarded " +
+      "export 3, guard unstated 1, no interaction 2, privilege " +
+      "escalation 2, persistent 1" };
 }

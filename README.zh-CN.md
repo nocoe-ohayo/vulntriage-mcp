@@ -22,7 +22,7 @@ bro 这是同一个 bug。三个工单。而且人们还在吵严重程度。
 所以我给 Codegeist 2026 做了这个。Apps for Software Teams。
 也在冲 Atlassian MCP 奖。
 
-21 个 MCP 工具。Rovo agent 在 Jira 里调它们。给报告打分。
+22 个 MCP 工具。Rovo agent 在 Jira 里调它们。给报告打分。
 查重。算 CVSS。起草 jira issue。
 
 打分是规则。我写的。不是 LLM。同样的报告，同样的分，
@@ -42,7 +42,7 @@ impact 都没填。没事，默认值顶上，它会明说。
 
 ## 工具
 
-Forge `rovo:mcp` 模块。21 个工具。
+Forge `rovo:mcp` 模块。22 个工具。
 
 | 工具 | 它干啥 |
 |---|---|
@@ -68,6 +68,8 @@ Forge `rovo:mcp` 模块。21 个工具。
 | `sla-forecast` | 一批报告 + `asOf` 进，到期预报出。已逾期 / 7 天内到期 / `horizonDays`（默认 30）内到期 / horizon 外 / unknown，临期那批的严重度构成、下一个到期日、啥都不修的话 horizon 那天逾期几单。没 `reportedAt` 就是 unknown，绝不当安全。重复折叠 |
 
 | `component-risk` | 一批报告进，组件风险榜出。每个组件身上的唯一洞（组件名原样分组，两种拼法就是两行）、严重度构成、最高/平均分、最狠那单、最老 `reportedAt`，给了 `asOf` 才判逾期/临期（没给是 null 不是 0）。没写组件的单自己一行，带组件类汇总，`topN` 默认 10 |
+
+| `exposure-summary` | 一批报告进，暴露面形状出。按写明的可达性字段数唯一洞：导出没守卫、不用用户交互、能提权、持久化，还有三样全占的 open-door。没写的字段是 unknown，绝不当 false 或安全；导出但守卫没说的单独数。每字段 true/false/unknown、组合带下标、组件类汇总、按 exposure points 排最危险十单 |
 
 分数看：impact、exploitability、导出没权限、用户交互、
 提权、持久化、版本扩散。
@@ -128,7 +130,7 @@ en–en、zh–zh、zh–en。难负例在里面。
 不需要 Atlassian 账号。Node.js ≥ 20。
 
 ```bash
-npm test            # 211 个单元测试。CVSS 向量、handler、MCP 冒烟、查重 eval、CLI、模糊输入
+npm test            # 219 个单元测试。CVSS 向量、handler、MCP 冒烟、查重 eval、CLI、模糊输入
 npm run demo        # 5 份示例报告，故意乱的。打分、查重、队列、jira 草稿头、SARIF 导入+导出
 npm run mcp:local   # stdio MCP server。把 MCP 客户端指过来
 npm run eval:dedupe # 40 对标注的 precision/recall
@@ -136,7 +138,7 @@ npm run eval:dedupe # 40 对标注的 precision/recall
 
 命名那事：Forge/Rovo 工具用连字符。`score-vuln`。
 那是 Forge action-key 风格。本地 MCP 用下划线。`score_vuln`。
-正常 MCP 惯例。同样的 21 个工具。同样的函数。只是拼写不同。
+正常 MCP 惯例。同样的 22 个工具。同样的函数。只是拼写不同。
 
 ## 命令行，给人用的
 
@@ -162,6 +164,7 @@ node src/cli.js trend snapshots.json --format md
 node src/cli.js batch reports.json --quality --format md
 node src/cli.js batch reports.json --sla-forecast --as-of 2026-12-23 --horizon-days 30 --format md
 node src/cli.js batch reports.json --component-risk --as-of 2026-12-23 --format md
+node src/cli.js batch reports.json --exposure --as-of 2026-12-23 --format md
 ```
 
 json 给脚本。md 贴周报。csv 扔表格。
@@ -287,7 +290,7 @@ forge install --site <your-site>.atlassian.net --product Jira -e production
 
 问同样的事：*"Score this report: exported ContactsProvider, no permission guard, high impact, functional exploit."*
 
-版本：`package.json` 现在 3.15.0，本地版 21 个工具（最新 `component-risk`）加 CLI。线上 Forge 还是 3.2.1 的 7 工具版，下次 `forge deploy` 才上去。
+版本：`package.json` 现在 3.16.0，本地版 22 个工具（最新 `exposure-summary`）加 CLI。线上 Forge 还是 3.2.1 的 7 工具版，下次 `forge deploy` 才上去。
 跟部署的 Forge 版本走，7 工具构建。Forge 每次 `forge deploy`
 分配自己的部署版本号。重新部署后 console 可能显示更新的
 数字，直到 package.json 升。`manifest.yml` 的工具面是事实来源。
@@ -309,7 +312,7 @@ commit 历史里有。
 ## 代码布局
 
 ```
-manifest.yml        rovo:mcp 模块 + 21 个 action，只写 jira-work scope
+manifest.yml        rovo:mcp 模块 + 22 个 action，只写 jira-work scope
 src/index.js        Forge 入口。把真 Jira 创建接进 handler
 src/handlers.js     handler 逻辑。JSON 字符串回退、草稿 vs 创建闸门
 src/lib/triage.js   纯核心。打分/CVSS/查重/修复。没 I/O

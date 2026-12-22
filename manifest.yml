@@ -24,6 +24,7 @@ modules:
         - triage-quality
         - sla-forecast
         - component-risk
+        - exposure-summary
   action:
     - key: score-vuln
       name: Score Android vulnerability
@@ -373,6 +374,22 @@ modules:
         reports: { title: Reports JSON array as string, type: string, required: true, description: "JSON array of reports as a string" }
         asOf: { title: As-of date (ISO, for SLA status), type: string, required: false, description: "ISO date to judge overdue/due-soon against, e.g. 2026-12-23; omitted means not judged" }
         topN: { title: Components to return, type: number, required: false, description: "How many components to return, default 10, max 50" }
+    - key: exposure-summary
+      name: Exposure surface summary
+      function: exposureFn
+      actionVerb: GET
+      description: >
+        Count unique reports by stated reachability: exported
+        without a permission guard, no user interaction,
+        privilege escalation, persistent, and the open-door
+        combo (all three). Fields nobody wrote count as
+        unknown, never as false or safe; exported with guard
+        unstated is counted apart. Per-field true/false/
+        unknown, combos with indices, class rollup, riskiest
+        ten by stated exposure points.
+      inputs:
+        reports: { title: Reports JSON array as string, type: string, required: true, description: "JSON array of reports as a string" }
+        asOf: { title: As-of date (ISO, for SLA status), type: string, required: false, description: "ISO date to judge overdue against, e.g. 2026-12-23; adds openDoorOverdue" }
   function:
     - key: scoreVulnFn
       handler: index.scoreVulnAction
@@ -416,6 +433,8 @@ modules:
       handler: index.slaForecastAction
     - key: componentRiskFn
       handler: index.componentRiskAction
+    - key: exposureFn
+      handler: index.exposureSummaryAction
 permissions:
   # 只建单、从不读单，write 就够了（以前还带 read，权限过宽）
   scopes:

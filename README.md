@@ -18,7 +18,7 @@ bro it's the same bug. three tickets. and people still argue severity. nobody wr
 
 i do android security stuff. finding bug is ok. triage is the annoying part. so i built this for Codegeist 2026. Apps for Software Teams. also going for Atlassian MCP bonus.
 
-21 MCP tools. Rovo agent call them inside Jira. score report. check duplicate. do CVSS. draft jira issue.
+22 MCP tools. Rovo agent call them inside Jira. score report. check duplicate. do CVSS. draft jira issue.
 
 scoring is rules. i wrote them. not LLM. same report, same score, every time. and it tells you why. which factor push score up, which push down. you disagree? fine. at least you see why.
 
@@ -45,7 +45,7 @@ queue: #1 96 > #2 78 > #4 50 > #0 35 > #3 35  (Critical 1, High 1, Medium 1, Low
 
 ## tools
 
-Forge `rovo:mcp` module. 21 tools.
+Forge `rovo:mcp` module. 22 tools.
 
 | Tool | what it do |
 |---|---|
@@ -71,6 +71,8 @@ Forge `rovo:mcp` module. 21 tools.
 | `sla-forecast` | batch + `asOf` in, breach forecast out. overdue / due within 7d / due within `horizonDays` (default 30) / beyond / unknown, breaching severity mix, next due date, how many would be overdue at the horizon if nothing gets fixed. no `reportedAt` = unknown, never counted as safe. duplicates collapsed |
 
 | `component-risk` | batch in, component ranking out. unique reports per component (exact string as written, two spellings = two rows), severity mix, max/avg score, top report, oldest `reportedAt`, overdue/due-soon when `asOf` given (null, not zero, when not). no-component reports get their own row, class rollup included, `topN` default 10 |
+
+| `exposure-summary` | batch in, reachability shape out. unique reports counted by stated fields: unguarded export, no user interaction, privilege escalation, persistent, and the open-door combo (all three). unstated fields are unknown, never false or safe; exported with guard unstated counted apart. per-field true/false/unknown, combos with indices, class rollup, riskiest ten by exposure points |
 
 score looks at: impact, exploitability, exported without permission, user interaction, privilege escalation, persistence, version spread.
 
@@ -116,13 +118,13 @@ but honest: set is synthetic. i authored it. regression benchmark. not held-out 
 no Atlassian account need. Node.js ≥ 20.
 
 ```bash
-npm test            # 211 unit tests. CVSS vectors, handlers, MCP smoke, dedupe eval, CLI, fuzz
+npm test            # 219 unit tests. CVSS vectors, handlers, MCP smoke, dedupe eval, CLI, fuzz
 npm run demo        # 5 example reports, messy on purpose. score, dup check, queue, jira draft head, week-later compare, sarif import + export
 npm run mcp:local   # stdio MCP server. point MCP client at it
 npm run eval:dedupe # precision/recall on 40 labelled pairs
 ```
 
-name thing: Forge/Rovo tools use hyphens. `score-vuln`. that's Forge action-key style. local MCP use underscores. `score_vuln`. normal MCP convention. same 21 tools. same functions. spelling different only.
+name thing: Forge/Rovo tools use hyphens. `score-vuln`. that's Forge action-key style. local MCP use underscores. `score_vuln`. normal MCP convention. same 22 tools. same functions. spelling different only.
 
 ## command line, for humans
 
@@ -148,6 +150,7 @@ node src/cli.js trend snapshots.json --format md
 node src/cli.js batch reports.json --quality --format md
 node src/cli.js batch reports.json --sla-forecast --as-of 2026-12-23 --horizon-days 30 --format md
 node src/cli.js batch reports.json --component-risk --as-of 2026-12-23 --format md
+node src/cli.js batch reports.json --exposure --as-of 2026-12-23 --format md
 ```
 
 json for scripts. md paste into weekly report. csv into spreadsheet.
@@ -278,7 +281,7 @@ then Jira: Ask Rovo → Create agent → Add tools → Connected apps → VulnTr
 
 ask same thing: *"Score this report: exported ContactsProvider, no permission guard, high impact, functional exploit."*
 
-version: `package.json` is 3.15.0 now, local build with 21 tools (latest: `component-risk`) + CLI. deployed Forge version is still 3.2.1, 7-tool build, until next `forge deploy`. Forge assigns own deployment version every `forge deploy`. console may show newer number after redeploy, until package.json bump. `manifest.yml` tool surface is source of truth.
+version: `package.json` is 3.16.0 now, local build with 22 tools (latest: `exposure-summary`) + CLI. deployed Forge version is still 3.2.1, 7-tool build, until next `forge deploy`. Forge assigns own deployment version every `forge deploy`. console may show newer number after redeploy, until package.json bump. `manifest.yml` tool surface is source of truth.
 
 ## limits, say it straight
 
@@ -295,7 +298,7 @@ Forge manifest inputs trimmed on purpose. more than 10 inputs, action rejected. 
 ## code layout
 
 ```
-manifest.yml        rovo:mcp module + 21 actions, write-only jira-work scope
+manifest.yml        rovo:mcp module + 22 actions, write-only jira-work scope
 src/index.js        Forge entry. wires real Jira create into handlers
 src/handlers.js     handler logic. JSON-string fallbacks, draft-vs-create gate
 src/lib/triage.js   pure core. scoring/CVSS/duplicate/remediation. no I/O

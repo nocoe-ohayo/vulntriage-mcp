@@ -1,5 +1,24 @@
 # changelog
 
+## 3.16.0
+
+- 22nd tool `exposure-summary`: the score folds reachability
+  into one number, this unfolds it back. unique reports
+  counted by stated fields: exported without a guard, no
+  user interaction, privilege escalation, persistent, and
+  the open-door combo (unguarded + no interaction +
+  privesc). a field nobody wrote is unknown, never false
+  or safe; exported with the guard unstated counts apart
+  from unguarded. per-field true/false/unknown, combos
+  with indices, class rollup, riskiest ten by exposure
+  points (unguarded 3, guard unstated 1, no interaction 2,
+  privesc 2, persistent 1, all stated in the note)
+- cli: `batch reports.json --exposure [--as-of YYYY-MM-DD]`
+  (json/md)
+- deployed Forge is still 3.2.1 (7 tools), this is local
+  until the next `forge deploy`
+- 219 tests
+
 ## 3.15.0
 
 - 21st tool `component-risk`: the queue ranks reports, this
