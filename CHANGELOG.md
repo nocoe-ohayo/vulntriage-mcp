@@ -1,5 +1,17 @@
 # changelog
 
+## 3.17.0
+
+- `examples/` end to end, one command: `npm run example`.
+  fake inbox csv in (zh/en duplicate, one Duplicate row,
+  fields not all filled), then import -> score/dedupe ->
+  route owners -> sprint plan -> weekly markdown report,
+  real output in the README. date pinned in the script,
+  core still never reads the clock
+- deployed Forge is still 3.2.1 (7 tools), this is local
+  until the next `forge deploy`
+- 222 tests
+
 ## 3.16.0
 
 - 22nd tool `exposure-summary`: the score folds reachability

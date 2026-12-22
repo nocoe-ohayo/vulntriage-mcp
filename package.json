@@ -1,6 +1,6 @@
 {
   "name": "vulntriage-mcp",
-  "version": "3.16.0",
+  "version": "3.17.0",
   "description": "vuln triage tools for rovo agents (forge mcp), my codegeist entry",
   "license": "MIT",
   "private": true,
@@ -13,6 +13,7 @@
   },
   "scripts": {
     "demo": "node demo/demo.js",
+    "example": "node examples/pipeline.js",
     "mcp:local": "node src/mcp-local.js",
     "test": "node --test",
     "eval:dedupe": "node eval/run-dedupe-eval.js",

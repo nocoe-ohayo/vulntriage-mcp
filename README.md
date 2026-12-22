@@ -43,6 +43,38 @@ fill in impact. that's fine, defaults kick in and it says so:
 queue: #1 96 > #2 78 > #4 50 > #0 35 > #3 35  (Critical 1, High 1, Medium 1, Low 2)
 ```
 
+one command, whole morning. `examples/` has a fake inbox csv.
+import, score, dedupe, owners, sprint, weekly report. all of it:
+
+```bash
+npm run example
+```
+
+```
+1. import: 7 rows in, 6 imported, skipped closed 1
+
+2. queue: 6 scored, 5 unique, SLA overdue 0, due soon 1
+   row 2 Critical 96/100 CVSS 3.1 9.3 / 4.0 9.4 静默安装 ExternalApiService 没验签
+   row 3 High 78/100 CVSS 3.1 7.3 / 4.0 7.0 ContactsProvider 导出没权限 通讯录能直接读
+   row 4 High 78/100 CVSS 3.1 7.3 / 4.0 7.0 unguarded exported provider leaks contacts db
+   duplicates: rows 3, 4 are one bug, representative row 3
+
+3. owners: 5 assigned, 0 unassigned
+   Critical 96 -> alice (installer-ota) 静默安装 ExternalApiService 没验签
+   High 78 -> bob (content-provider) ContactsProvider 导出没权限 通讯录能直接读
+   ...
+
+4. sprint: 8/8 effort, 2 in, 3 deferred, 0 SLA at risk
+   in  Critical 96 effort 5 静默安装 ExternalApiService 没验签
+   in  High 78 effort 3 ContactsProvider 导出没权限 通讯录能直接读
+   ...
+
+5. weekly report: 44 lines markdown
+```
+
+swap in your own csv + owners. same pipeline.
+date is pinned in the script. core never reads the clock.
+
 ## tools
 
 Forge `rovo:mcp` module. 22 tools.
@@ -118,7 +150,7 @@ but honest: set is synthetic. i authored it. regression benchmark. not held-out 
 no Atlassian account need. Node.js ≥ 20.
 
 ```bash
-npm test            # 219 unit tests. CVSS vectors, handlers, MCP smoke, dedupe eval, CLI, fuzz
+npm test            # 222 unit tests. CVSS vectors, handlers, MCP smoke, dedupe eval, CLI, fuzz
 npm run demo        # 5 example reports, messy on purpose. score, dup check, queue, jira draft head, week-later compare, sarif import + export
 npm run mcp:local   # stdio MCP server. point MCP client at it
 npm run eval:dedupe # precision/recall on 40 labelled pairs
@@ -281,7 +313,7 @@ then Jira: Ask Rovo → Create agent → Add tools → Connected apps → VulnTr
 
 ask same thing: *"Score this report: exported ContactsProvider, no permission guard, high impact, functional exploit."*
 
-version: `package.json` is 3.16.0 now, local build with 22 tools (latest: `exposure-summary`) + CLI. deployed Forge version is still 3.2.1, 7-tool build, until next `forge deploy`. Forge assigns own deployment version every `forge deploy`. console may show newer number after redeploy, until package.json bump. `manifest.yml` tool surface is source of truth.
+version: `package.json` is 3.17.0 now, local build with 22 tools (latest: `exposure-summary`) + CLI. deployed Forge version is still 3.2.1, 7-tool build, until next `forge deploy`. Forge assigns own deployment version every `forge deploy`. console may show newer number after redeploy, until package.json bump. `manifest.yml` tool surface is source of truth.
 
 ## limits, say it straight
 
@@ -305,6 +337,7 @@ src/lib/triage.js   pure core. scoring/CVSS/duplicate/remediation. no I/O
 src/mcp-local.js    stdio MCP server. same tools, local
 src/cli.js          command line for humans. batch in, queue out
 demo/               example inbox reports + demo runner
+examples/           one-command pipeline: inbox.csv -> owners -> sprint -> weekly
 eval/               labelled dedupe pairs (40) + precision/recall runner
 test/               node:test tests. core + handlers + manifest consistency
 ```

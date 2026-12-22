@@ -40,6 +40,38 @@ service。第三方 app 装包，用户什么都不用确认。
 本地 `npm run demo`，收件箱顺序，不排序。有一份报告连
 impact 都没填。没事，默认值顶上，它会明说。
 
+一条命令，一个早上。`examples/` 里有一份编的收件箱 csv。
+导入、打分、去重、分派、排期、周报。全跑：
+
+```bash
+npm run example
+```
+
+```
+1. import: 7 rows in, 6 imported, skipped closed 1
+
+2. queue: 6 scored, 5 unique, SLA overdue 0, due soon 1
+   row 2 Critical 96/100 CVSS 3.1 9.3 / 4.0 9.4 静默安装 ExternalApiService 没验签
+   row 3 High 78/100 CVSS 3.1 7.3 / 4.0 7.0 ContactsProvider 导出没权限 通讯录能直接读
+   row 4 High 78/100 CVSS 3.1 7.3 / 4.0 7.0 unguarded exported provider leaks contacts db
+   duplicates: rows 3, 4 are one bug, representative row 3
+
+3. owners: 5 assigned, 0 unassigned
+   Critical 96 -> alice (installer-ota) 静默安装 ExternalApiService 没验签
+   High 78 -> bob (content-provider) ContactsProvider 导出没权限 通讯录能直接读
+   ...
+
+4. sprint: 8/8 effort, 2 in, 3 deferred, 0 SLA at risk
+   in  Critical 96 effort 5 静默安装 ExternalApiService 没验签
+   in  High 78 effort 3 ContactsProvider 导出没权限 通讯录能直接读
+   ...
+
+5. weekly report: 44 lines markdown
+```
+
+换成你自己的 csv + owners。同一条流水线。
+日期在脚本里写死。核心不读时钟。
+
 ## 工具
 
 Forge `rovo:mcp` 模块。22 个工具。
@@ -130,7 +162,7 @@ en–en、zh–zh、zh–en。难负例在里面。
 不需要 Atlassian 账号。Node.js ≥ 20。
 
 ```bash
-npm test            # 219 个单元测试。CVSS 向量、handler、MCP 冒烟、查重 eval、CLI、模糊输入
+npm test            # 222 个单元测试。CVSS 向量、handler、MCP 冒烟、查重 eval、CLI、模糊输入
 npm run demo        # 5 份示例报告，故意乱的。打分、查重、队列、jira 草稿头、SARIF 导入+导出
 npm run mcp:local   # stdio MCP server。把 MCP 客户端指过来
 npm run eval:dedupe # 40 对标注的 precision/recall
@@ -290,7 +322,7 @@ forge install --site <your-site>.atlassian.net --product Jira -e production
 
 问同样的事：*"Score this report: exported ContactsProvider, no permission guard, high impact, functional exploit."*
 
-版本：`package.json` 现在 3.16.0，本地版 22 个工具（最新 `exposure-summary`）加 CLI。线上 Forge 还是 3.2.1 的 7 工具版，下次 `forge deploy` 才上去。
+版本：`package.json` 现在 3.17.0，本地版 22 个工具（最新 `exposure-summary`）加 CLI。线上 Forge 还是 3.2.1 的 7 工具版，下次 `forge deploy` 才上去。
 跟部署的 Forge 版本走，7 工具构建。Forge 每次 `forge deploy`
 分配自己的部署版本号。重新部署后 console 可能显示更新的
 数字，直到 package.json 升。`manifest.yml` 的工具面是事实来源。

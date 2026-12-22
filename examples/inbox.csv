@@ -1,0 +1,8 @@
+id,title,description,component,impact,exploitability,exported,permissionGuard,requiresUserInteraction,privilegeEscalation,reportedAt,status
+SEC-101,静默安装 ExternalApiService 没验签,第三方 app 直接 startService 就能装包 没弹窗没确认 poc 跑通了,com.example.market.ExternalApiService,critical,functional,true,false,false,true,2026-12-18,Open
+SEC-102,ContactsProvider 导出没权限 通讯录能直接读,any app query 就行 不用 READ_CONTACTS 名字电话都出来了,com.example.contacts.ContactsProvider,high,functional,true,false,false,false,2026-12-19,Open
+SEC-103,unguarded exported provider leaks contacts db,exported provider no permission guard contacts readable by any installed app,com.example.contacts.ContactsProvider,high,functional,true,false,false,false,2026-12-20,Open
+SEC-104,deeplink opens webview w/ js bridge any site,loadUrl takes url from intent extra bridge exposed to whatever page loads,com.example.app.DeepLinkActivity,medium,poc,true,,true,false,2026-12-21,Open
+SEC-105,解压 ../ 能写出去 zip slip,crafted zip entry ../../x.txt extract 没拦 写到 app 目录外面,com.example.files.PreviewActivity,medium,poc,,,true,false,2026-12-15,Open
+SEC-106,logcat 里有 bearer 明文,sync debug log 把 token 全打出来了 bugreport 里也能看到,com.example.app.SyncService,low,poc,false,true,,false,2026-12-22,Open
+SEC-099,old contacts thing,already handled last month,com.example.contacts.ContactsProvider,high,functional,true,false,false,false,2026-11-01,Duplicate
