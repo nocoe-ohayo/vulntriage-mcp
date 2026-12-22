@@ -18,7 +18,7 @@ bro it's the same bug. three tickets. and people still argue severity. nobody wr
 
 i do android security stuff. finding bug is ok. triage is the annoying part. so i built this for Codegeist 2026. Apps for Software Teams. also going for Atlassian MCP bonus.
 
-11 MCP tools. Rovo agent call them inside Jira. score report. check duplicate. do CVSS. draft jira issue.
+13 MCP tools. Rovo agent call them inside Jira. score report. check duplicate. do CVSS. draft jira issue.
 
 scoring is rules. i wrote them. not LLM. same report, same score, every time. and it tells you why. which factor push score up, which push down. you disagree? fine. at least you see why.
 
@@ -45,7 +45,7 @@ queue: #1 96 > #2 78 > #4 50 > #0 35 > #3 35  (Critical 1, High 1, Medium 1, Low
 
 ## tools
 
-Forge `rovo:mcp` module. 11 tools.
+Forge `rovo:mcp` module. 13 tools.
 
 | Tool | what it do |
 |---|---|
@@ -60,6 +60,8 @@ Forge `rovo:mcp` module. 11 tools.
 | `compare-batches` | two batches in, trend out. added / gone / score+severity+SLA changes, matched after duplicate clustering so duplicates don't fake progress. same `id`/`jiraKey` matches even if retitled |
 | `import-sarif` | SARIF 2.1.0 log in (CodeQL/semgrep/apkhawk), ranked queue out. suppressed/absent/pass skipped and counted. rule id, file:line, scanner-tagged CWE ride along on each item. impact from `security-severity` or level, exploitability not in SARIF so it stays unset and completeness says so |
 | `export-sarif` | batch in, SARIF 2.1.0 log out, for GitHub code scanning / any SARIF consumer. rule per scanner-tagged CWE when re-exporting, else top CWE candidate, else component class. CVSS 3.1 rides as `security-severity`, score/SLA/CWE candidates in result properties. duplicates collapse to one result by default. locations only where the report had a file/component, never invented |
+| `import-csv` | CSV table in (Jira issue export, HackerOne/Bugcrowd export, spreadsheet), ranked queue out. header aliases mapped (Jira `Summary` is the title when `Description` is present), delimiter sniffed (comma/semicolon/tab), closed/resolved/duplicate rows skipped and counted, unmapped columns listed not guessed, queue index is the spreadsheet row |
+| `export-jira-csv` | batch in, CSV for the Jira CSV importer out: one row per issue, `Summary`/`Description`/`Issue Type`/`Priority`/`Labels`/`Component/s`, bulk-create ready. duplicates collapse to the representative by default, formula-injection cells neutralised. produces the file only, importing stays your explicit step |
 
 score looks at: impact, exploitability, exported without permission, user interaction, privilege escalation, persistence, version spread.
 
@@ -105,13 +107,13 @@ but honest: set is synthetic. i authored it. regression benchmark. not held-out 
 no Atlassian account need. Node.js ≥ 20.
 
 ```bash
-npm test            # 141 unit tests. CVSS vectors, handlers, MCP smoke, dedupe eval, CLI, fuzz
+npm test            # 162 unit tests. CVSS vectors, handlers, MCP smoke, dedupe eval, CLI, fuzz
 npm run demo        # 5 example reports, messy on purpose. score, dup check, queue, jira draft head, week-later compare, sarif import + export
 npm run mcp:local   # stdio MCP server. point MCP client at it
 npm run eval:dedupe # precision/recall on 40 labelled pairs
 ```
 
-name thing: Forge/Rovo tools use hyphens. `score-vuln`. that's Forge action-key style. local MCP use underscores. `score_vuln`. normal MCP convention. same 11 tools. same functions. spelling different only.
+name thing: Forge/Rovo tools use hyphens. `score-vuln`. that's Forge action-key style. local MCP use underscores. `score_vuln`. normal MCP convention. same 13 tools. same functions. spelling different only.
 
 ## command line, for humans
 
@@ -127,6 +129,8 @@ node src/cli.js batch this-week.json --compare last-week.json --format md
 node src/cli.js batch results.sarif --format md
 node src/cli.js batch this-week.sarif --compare last-week.sarif --format md
 node src/cli.js batch reports.json --format sarif > results.sarif
+node src/cli.js batch jira-export.csv --format md
+node src/cli.js batch reports.json --format jira-csv --project-key SEC > import.csv
 ```
 
 json for scripts. md paste into weekly report. csv into spreadsheet.
@@ -183,6 +187,35 @@ the report? component goes in as logical location, path is
 never invented. failed reports don't get exported, they're
 counted in the log properties and on stderr, exit 1.
 
+spreadsheet people: `batch` eats CSV directly. Jira issue
+export, HackerOne/Bugcrowd export, your own sheet, whatever.
+headers get mapped by alias (`Summary` = title when
+`Description` is there, `severity_rating`, `Issue key`,
+`Created`, `23/Dec/26` dates, that kind), delimiter sniffed
+(comma/semicolon/tab, european Excel exports semicolons).
+closed/resolved/duplicate rows skip and count,
+`--include-closed` digs them back. columns i don't recognise
+get listed as ignored, not guessed into some field. ragged
+row (unquoted comma in a cell, classic) fails alone with its
+row number, rest of the queue still comes out. impact comes
+from the impact column, else severity/risk, else Jira
+priority, else the CVSS score band. priority is not really
+impact, i know, but in a Jira export it's the only severity-ish
+column there is, and the mapping says where it came from.
+over 100 rows keeps the 100 highest scored, says how many
+dropped. `--compare` takes CSV on either side too, issue key
+matches even after a retitle.
+
+other direction: `--format jira-csv` (or `export-jira-csv`
+tool). queue out as Jira CSV importer rows, one issue per
+row, labels semicolon-separated, `--project-key SEC` adds the
+Project Key column. duplicates collapse, collapsed count in
+the description. title starting with `=cmd|...` gets
+neutralised, spreadsheet formula injection is a real thing
+and report titles are attacker-written. this only makes the
+file. bulk create happens when you import it in Jira, your
+call, not mine.
+
 ## Claude / Cursor, local MCP
 
 clone first. point client at stdio server. no Atlassian account. no API key. all local. Node.js ≥ 20.
@@ -228,7 +261,7 @@ then Jira: Ask Rovo → Create agent → Add tools → Connected apps → VulnTr
 
 ask same thing: *"Score this report: exported ContactsProvider, no permission guard, high impact, functional exploit."*
 
-version: `package.json` is 3.8.0 now, local build with `import-sarif`/`export-sarif` + CLI. deployed Forge version is still 3.2.1, 7-tool build, until next `forge deploy`. Forge assigns own deployment version every `forge deploy`. console may show newer number after redeploy, until package.json bump. `manifest.yml` tool surface is source of truth.
+version: `package.json` is 3.9.0 now, local build with `import-sarif`/`export-sarif`/`import-csv`/`export-jira-csv` + CLI. deployed Forge version is still 3.2.1, 7-tool build, until next `forge deploy`. Forge assigns own deployment version every `forge deploy`. console may show newer number after redeploy, until package.json bump. `manifest.yml` tool surface is source of truth.
 
 ## limits, say it straight
 
@@ -245,7 +278,7 @@ Forge manifest inputs trimmed on purpose. more than 10 inputs, action rejected. 
 ## code layout
 
 ```
-manifest.yml        rovo:mcp module + 11 actions, write-only jira-work scope
+manifest.yml        rovo:mcp module + 13 actions, write-only jira-work scope
 src/index.js        Forge entry. wires real Jira create into handlers
 src/handlers.js     handler logic. JSON-string fallbacks, draft-vs-create gate
 src/lib/triage.js   pure core. scoring/CVSS/duplicate/remediation. no I/O

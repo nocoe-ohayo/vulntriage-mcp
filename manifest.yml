@@ -14,6 +14,8 @@ modules:
         - compare-batches
         - import-sarif
         - export-sarif
+        - import-csv
+        - export-jira-csv
   action:
     - key: score-vuln
       name: Score Android vulnerability
@@ -212,6 +214,38 @@ modules:
         reports: { title: Reports JSON array as string, type: string, required: true, description: "JSON array of reports as a string" }
         asOf: { title: As-of date (ISO, for SLA status), type: string, required: false, description: "ISO date to judge SLA status against; rides in result properties" }
         uniqueOnly: { title: Collapse duplicates (default true), type: boolean, required: false, description: "Collapse duplicate clusters to one result; false exports every report" }
+    - key: import-csv
+      name: Import CSV report table
+      function: csvFn
+      actionVerb: GET
+      description: >
+        Import a CSV table of reports (Jira issue export, HackerOne or
+        Bugcrowd export, a spreadsheet): rows become reports and come
+        back as a ranked queue. Header aliases are mapped (Summary is
+        the title when Description is present), delimiter is sniffed
+        (comma, semicolon, tab), closed/resolved/duplicate rows are
+        skipped and counted, unmapped columns are listed, not guessed.
+      inputs:
+        csv: { title: CSV text with header row, type: string, required: true, description: "CSV text including the header row, e.g. a Jira or HackerOne export" }
+        asOf: { title: As-of date (ISO, for SLA status), type: string, required: false, description: "ISO date to judge SLA overdue/due-soon against, e.g. 2026-12-23" }
+        delimiter: { title: "Delimiter (, ; tab |, default sniffed)", type: string, required: false, description: "CSV delimiter if sniffing picks wrong: comma, semicolon, tab or pipe" }
+        includeClosed: { title: Include closed rows, type: boolean, required: false, description: "Also import closed/resolved/duplicate rows (default skip and count)" }
+    - key: export-jira-csv
+      name: Export batch as Jira CSV
+      function: jiraCsvFn
+      actionVerb: GET
+      description: >
+        Export a batch of reports as CSV for the Jira CSV importer:
+        one row per issue with Summary, Description, Issue Type,
+        Priority, Labels and Component/s columns, ready for bulk
+        create. Duplicate clusters collapse to the representative by
+        default. This only produces the file; importing it in Jira
+        is a separate, explicit step.
+      inputs:
+        reports: { title: Reports JSON array as string, type: string, required: true, description: "JSON array of reports as a string" }
+        asOf: { title: As-of date (ISO, for SLA status), type: string, required: false, description: "ISO date to judge SLA status against; rides in the description" }
+        uniqueOnly: { title: Collapse duplicates (default true), type: boolean, required: false, description: "Collapse duplicate clusters to one row; false exports every report" }
+        projectKey: { title: Jira project key, type: string, required: false, description: "Adds a Project Key column, e.g. SEC; omit to pick the project at import time" }
   function:
     - key: scoreVulnFn
       handler: index.scoreVulnAction
@@ -235,6 +269,10 @@ modules:
       handler: index.importSarifAction
     - key: sarifExportFn
       handler: index.exportSarifAction
+    - key: csvFn
+      handler: index.importCsvAction
+    - key: jiraCsvFn
+      handler: index.exportJiraCsvAction
 permissions:
   # 只建单、从不读单，write 就够了（以前还带 read，权限过宽）
   scopes:

@@ -10,7 +10,7 @@ const EXPLOITABILITY = { theoretical: 0.3, poc: 0.6, functional: 0.85, weaponize
 export const MAX_BATCH = 100;
 // SARIF driver / MCP serverInfo 报的版本，跟 package.json 一起 bump，
 // test 里盯着两边对齐，别只改一边。
-export const VERSION = "3.8.0";
+export const VERSION = "3.9.0";
 const MAX_OUT = 50; // pairs/matches 最多回 50 条，100 条全同就是 4950 对，全塞回去 agent 上下文先爆了
 const MAX_TITLE = 255;      // Jira summary 上限就是 255
 const MAX_SUMMARY = 5000;   // description 里 summary 段的截断
@@ -1881,4 +1881,342 @@ export function exportSarif(rawInput = {}) {
       "fingerprint is the report id when given, else a hash of " +
       "rule+component+title+file (line excluded, title rewrite " +
       "changes it). failed reports are counted, not exported" };
+}
+
+// CSV 两头：triage 的人手里最多的其实是表格。Jira 导出的
+// issue 列表、HackerOne/Bugcrowd 的报告导出、自己维护的
+// spreadsheet，全是 CSV。以前只能先转 JSON 才能排队，没人
+// 会转。import-csv 吃表格出队列，export-jira-csv 把队列
+// 吐成 Jira 批量导入认的 CSV（Summary/Description/Issue
+// Type/Priority/Labels），不用一张张 generate-jira-issue。
+// 解析自己写 RFC4180 子集：引号、引号里换行/逗号、"" 转义、
+// CRLF、BOM。分隔符嗅探逗号/分号/tab（欧版 Excel 导分号，
+// Jira 有些 locale 也导分号），嗅不准可以显式传 delimiter。
+
+// 表头归一：小写、去掉非字母数字。"Issue key" / "issue_key" /
+// "Component/s" 都收敛。别名表只放真见过的导出列名，猜的
+// 列宁可进 ignoredColumns 明说，也不乱映射。
+const CSV_ALIASES = {
+  id: ["id", "reportid", "issuekey", "jirakey", "key", "ticket", "ticketid", "bugid"],
+  title: ["title", "name", "vulnerability", "finding", "issuetitle", "reporttitle", "headline"],
+  summary: ["description", "details", "detail", "body", "poc", "proofofconcept"],
+  component: ["component", "components", "affectedcomponent"],
+  componentType: ["componenttype"],
+  impact: ["impact"],
+  severity: ["severity", "severityrating", "risk", "riskrating"],
+  priority: ["priority"],
+  exploitability: ["exploitability"],
+  exported: ["exported", "isexported"],
+  permissionGuard: ["permissionguard", "guarded", "haspermissionguard"],
+  requiresUserInteraction: ["requiresuserinteraction", "userinteraction"],
+  privilegeEscalation: ["privilegeescalation", "privesc", "scopechange"],
+  persistent: ["persistent", "persistence"],
+  affectedVersions: ["affectedversions", "versioncount"],
+  reportedAt: ["reportedat", "created", "createdat", "reported", "submitted", "submittedat", "disclosedat", "date"],
+  flags: ["flags"],
+  vector: ["cvssvector", "vector"],
+  cvssScore: ["cvss", "cvssscore", "cvss31", "basescore"],
+  cwe: ["cwe", "cweid", "weakness"],
+  status: ["status", "state", "resolution"],
+};
+// Jira 的 Summary 是标题、Description 是正文；我们自己的
+// report 形状里 summary 是正文。两列都在时按 Jira 口径，
+// 只有 summary 一列时它多半是标题（人手写的表）。这个
+// 判断在 mapping 里写明，不偷偷来。
+const CSV_CLOSED = new Set(["closed", "resolved", "done", "fixed",
+  "duplicate", "wontfix", "won't fix", "not applicable",
+  "not-applicable", "informative", "spam", "invalid", "rejected",
+  "已关闭", "已修复", "已解决", "重复", "无效"]);
+
+function sniffDelimiter(headerLine) {
+  // 数引号外的分隔符。表头带引号逗号的极少，但数错了整表
+  // 就废了，值得认真数。
+  const counts = { ",": 0, ";": 0, "\t": 0, "|": 0 };
+  let quoted = false;
+  for (const ch of headerLine) {
+    if (ch === '"') quoted = !quoted;
+    else if (!quoted && ch in counts) counts[ch]++;
+  }
+  let best = ",";
+  for (const d of [";", "\t", "|"]) if (counts[d] > counts[best]) best = d;
+  return best;
+}
+
+// 返回 [{row, cells}]，row 是记录在文件里的起始行号（表头
+// 是第 1 行），报错时人能回表格里找到那一行。引号里换行
+// 时行号照实往后数。
+function parseCsvRecords(text, delimiter) {
+  const records = [];
+  let cells = [], cell = "", quoted = false, line = 1, startLine = 1;
+  let dirty = false; // 当前记录有没有真内容，尾部空行不算记录
+  const endRecord = () => {
+    cells.push(cell); cell = "";
+    records.push({ row: startLine, cells }); cells = []; dirty = false;
+  };
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quoted) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') { cell += '"'; i++; }
+        else quoted = false;
+      } else { cell += ch; if (ch === "\n") line++; }
+      continue;
+    }
+    if (ch === '"' && cell === "") { quoted = true; dirty = true; }
+    else if (ch === delimiter) { cells.push(cell); cell = ""; dirty = true; }
+    else if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && text[i + 1] === "\n") i++;
+      if (dirty || cells.length || cell !== "") endRecord();
+      else records.push({ row: startLine, cells: [] }); // 空行也占行号，计数用
+      line++; startLine = line;
+    } else { cell += ch; dirty = true; }
+  }
+  if (quoted)
+    throw new Error(`import-csv: unterminated quote in record starting at row ${startLine}`);
+  if (dirty || cells.length || cell !== "") endRecord();
+  return records;
+}
+
+const csvBool = (v) => {
+  const s = String(v).trim().toLowerCase();
+  if (["true", "yes", "y", "1", "是", "有"].includes(s)) return true;
+  if (["false", "no", "n", "0", "否", "无", "none"].includes(s)) return false;
+  if (s === "required") return true; // CVSS 式 userInteraction 列
+  return undefined; // 认不出来就原样塞给 scoreVuln 报错，别猜
+};
+const CSV_SEVERITY = { critical: "critical", high: "high", medium: "medium",
+  moderate: "medium", low: "low", none: "none", informational: "none",
+  info: "none", highest: "critical", lowest: "none",
+  p1: "critical", p2: "high", p3: "medium", p4: "low", p5: "none",
+  "严重": "critical", "高": "high", "中": "medium", "低": "low" };
+const csvSeverity = (v) => CSV_SEVERITY[String(v).trim().toLowerCase()];
+const CSV_EXPLOIT = { theoretical: "theoretical", poc: "poc",
+  "proof of concept": "poc", "proof-of-concept": "poc",
+  functional: "functional", weaponized: "weaponized" };
+// 日期只认 unambiguous 的：ISO、YYYY/MM/DD、Jira 默认的
+// 23/Dec/26。03/04/2026 这种月日顺序猜不出来，宁可留空
+// 加 warning，也不把 SLA 到期日算错一个月。
+function csvDate(v) {
+  const s = String(v).trim();
+  let m = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/.exec(s);
+  if (m) {
+    const day = `${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}`;
+    try { return parseIsoDate(day, "reportedAt").day; } catch { return null; }
+  }
+  m = /^(\d{1,2})\/([A-Za-z]{3})\/(\d{2,4})/.exec(s);
+  if (m) {
+    const mon = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6,
+      jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 }[m[2].toLowerCase()];
+    if (!mon) return null;
+    const year = m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]);
+    const day = `${year}-${String(mon).padStart(2, "0")}-${m[1].padStart(2, "0")}`;
+    try { return parseIsoDate(day, "reportedAt").day; } catch { return null; }
+  }
+  return null;
+}
+
+export function importCsv(rawInput = {}) {
+  const input = asObject(rawInput);
+  const text = typeof input.csv === "string" ? input.csv
+    : typeof rawInput === "string" ? rawInput : null;
+  if (text === null || !text.trim())
+    throw new Error("import-csv: missing required field: csv (CSV text with a header row)");
+  if (hasField(input, "asOf")) parseIsoDate(input.asOf, "asOf");
+  const includeClosed = parseBool(input.includeClosed, "includeClosed") === true;
+  let delimiter = input.delimiter;
+  if (delimiter !== undefined && delimiter !== null && delimiter !== "") {
+    delimiter = delimiter === "tab" ? "\t" : String(delimiter);
+    if (![",", ";", "\t", "|"].includes(delimiter))
+      throw new Error(`import-csv: invalid delimiter: ${echo(input.delimiter)} (use , ; tab or |)`);
+  } else {
+    const firstLine = text.replace(/^\uFEFF/, "").split(/\r?\n/)
+      .find(l => l.trim()) || "";
+    delimiter = sniffDelimiter(firstLine);
+  }
+  const records = parseCsvRecords(text.replace(/^\uFEFF/, ""), delimiter);
+  const headIdx = records.findIndex(r => r.cells.some(c => c.trim()));
+  if (headIdx < 0) throw new Error("import-csv: no header row found");
+  const headers = records[headIdx].cells.map(h => h.trim());
+  // 列 -> 字段。同一字段两列都认得时先到先得，输的那列进
+  // ignoredColumns 明说，不静默覆盖。
+  const norm = (h) => h.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]+/g, "");
+  const aliasOf = {};
+  for (const [field, names] of Object.entries(CSV_ALIASES))
+    for (const n of names) aliasOf[n] = field;
+  const hasTitleCol = headers.some(h => aliasOf[norm(h)] === "title");
+  const hasDescCol = headers.some(h => aliasOf[norm(h)] === "summary");
+  // summary 列：有 title 列时它是正文；没 title 时它是
+  // Jira 式标题（Description 才是正文）。只有 summary 一列
+  // 也当标题，人手写的表都这么写。
+  const summaryField = hasTitleCol ? "summary" : "title";
+  const colField = headers.map((h) =>
+    norm(h) === "summary" ? summaryField : aliasOf[norm(h)] || null);
+  const taken = new Set(), mapping = {}, ignoredColumns = [];
+  colField.forEach((field, i) => {
+    if (!field || taken.has(field)) { if (headers[i]) ignoredColumns.push(headers[i]); colField[i] = null; }
+    else { taken.add(field); mapping[headers[i]] = field; }
+  });
+  if (!taken.has("title"))
+    throw new Error(`import-csv: no title column found (headers: ${headers.filter(Boolean).join(", ") || "none"}; ` +
+      "expected a title/summary/name column)");
+
+  const skipped = { closed: 0, empty: 0, malformed: 0, overLimit: 0 };
+  const rowErrors = [], warnings = [], candidates = [];
+  let totalRows = 0;
+  for (const rec of records.slice(headIdx + 1)) {
+    if (!rec.cells.some(c => c.trim())) { skipped.empty++; continue; }
+    totalRows++;
+    // 字段比表头多 = 多半有没加引号的逗号。整行报错跳过，
+    // 带行号；少字段就补空（尾部空列被 Excel 吃掉很常见）。
+    if (rec.cells.length > headers.length) {
+      skipped.malformed++;
+      rowErrors.push({ row: rec.row,
+        error: `row ${rec.row}: ${rec.cells.length} fields for ${headers.length} columns (unquoted ${delimiter === "\t" ? "tab" : delimiter} in a cell?)` });
+      continue;
+    }
+    const cell = {};
+    colField.forEach((field, i) => {
+      if (field) cell[field] = (rec.cells[i] ?? "").trim();
+    });
+    const status = cell.status || "";
+    if (status && !includeClosed &&
+        CSV_CLOSED.has(status.toLowerCase())) { skipped.closed++; continue; }
+    if (!cell.title) {
+      skipped.malformed++;
+      rowErrors.push({ row: rec.row, error: `row ${rec.row}: empty title` });
+      continue;
+    }
+    const report = { title: truncate(cell.title, MAX_TITLE) };
+    if (cell.summary) report.summary = truncate(cell.summary, MAX_SUMMARY);
+    if (cell.component) report.component = truncate(cell.component, MAX_COMPONENT);
+    if (cell.componentType) report.componentType = cell.componentType;
+    if (cell.id) report.id = cell.id;
+    // impact 优先级：impact 列 > severity/risk 列 > priority
+    // 列 > cvss 分数段。哪路来的在 note 里说，priority 其实
+    // 不是 impact，只是 Jira 导出里唯一带严重度信息的列。
+    if (cell.impact) report.impact = csvSeverity(cell.impact) || cell.impact.toLowerCase();
+    else if (cell.severity) report.impact = csvSeverity(cell.severity) || cell.severity.toLowerCase();
+    else if (cell.priority && csvSeverity(cell.priority)) report.impact = csvSeverity(cell.priority);
+    else if (cell.cvssScore && Number.isFinite(Number(cell.cvssScore)))
+      report.impact = impactFromSeverity(Math.min(10, Math.max(0, Number(cell.cvssScore))));
+    if (cell.exploitability)
+      report.exploitability = CSV_EXPLOIT[cell.exploitability.toLowerCase()] ||
+        cell.exploitability.toLowerCase();
+    for (const f of ["exported", "permissionGuard", "requiresUserInteraction",
+        "privilegeEscalation", "persistent"])
+      if (cell[f]) report[f] = csvBool(cell[f]) ?? cell[f];
+    if (cell.flags) report.flags = cell.flags;
+    if (cell.vector) report.vector = cell.vector;
+    if (cell.affectedVersions) {
+      // "13,14,15" 这种版本列表数个数，纯数字原样给
+      const parts = cell.affectedVersions.split(/[,;/\s]+/).filter(Boolean);
+      report.affectedVersions = parts.length > 1 && parts.every(p => /^[\d.]+$/.test(p))
+        ? parts.length : cell.affectedVersions;
+    }
+    if (cell.reportedAt) {
+      const day = csvDate(cell.reportedAt);
+      if (day) report.reportedAt = day;
+      else if (warnings.length < 20)
+        warnings.push({ row: rec.row,
+          warning: `row ${rec.row}: unrecognised date ${echo(cell.reportedAt)}, reportedAt left unset (use ISO or 23/Dec/26)` });
+    }
+    // 表格里标好的 CWE 跟 SARIF 扫描器标的一个口径：进
+    // source.cwe，export-sarif 时优先当 rule，不跟 map-cwe
+    // 猜的候选混。
+    const cwes = cell.cwe
+      ? [...new Set([...cell.cwe.matchAll(/(?:cwe[- ]?)?(\d{1,5})\b/gi)]
+          .map(m => `CWE-${Number(m[1])}`))] : [];
+    if (cwes.length) report.source = { cwe: cwes };
+    candidates.push({ report, row: rec.row, status: status || null });
+  }
+  // 超 100 行跟 SARIF 一个口径：按分留前 100。打分失败的
+  // 排最后，留下来了照样进 errors，不因为超限被吞。
+  let kept = candidates;
+  if (candidates.length > MAX_BATCH) {
+    const rank = (c) => {
+      try { return scoreVuln(c.report).score; } catch { return -1; }
+    };
+    kept = candidates.map(c => ({ ...c, rank: rank(c) }))
+      .sort((a, b) => b.rank - a.rank || a.row - b.row)
+      .slice(0, MAX_BATCH)
+      .sort((a, b) => a.row - b.row);
+    skipped.overLimit = candidates.length - MAX_BATCH;
+  }
+  const reports = kept.map(c => c.report);
+  const sources = kept.map(c => ({ row: c.row,
+    ...(c.report.id ? { id: c.report.id } : {}),
+    ...(c.status ? { status: c.status } : {}) }));
+  const batch = triageBatch({ reports,
+    ...(hasField(input, "asOf") ? { asOf: input.asOf } : {}) });
+  for (const q of batch.queue) q.source = sources[q.index];
+  for (const e of batch.errors) e.source = sources[e.index];
+  return { format: "csv", delimiter: delimiter === "\t" ? "tab" : delimiter,
+    columns: headers.filter(Boolean), mapping, ignoredColumns,
+    totalRows, imported: reports.length, skipped, rowErrors, warnings,
+    reports, sources, ...batch,
+    note: "impact from impact column, else severity/risk, else Jira priority, " +
+      "else CVSS score band; closed/resolved/duplicate rows skipped unless " +
+      "includeClosed; unmapped columns listed in ignoredColumns, never guessed; " +
+      "source.row is the spreadsheet row (header is row 1)" };
+}
+
+// Jira 批量导入 CSV：队列 -> 一行一张单。列名用 Jira CSV
+// importer 认的 Summary/Description/Issue Type/Priority/
+// Labels/Component/s，Labels 多值用分号隔（importer 的多值
+// 分隔符）。projectKey 给了才加 Project Key 列，不给就导入
+// 时在界面上选项目。重复默认折叠成代表，跟 export-sarif
+// 一个口径：同一个洞开三张单没人看。
+const csvEscape = (v) => {
+  let s = String(v ?? "");
+  // 表格公式注入：标题是报告作者写的，=cmd|... 开头塞进
+  // Excel/Jira 导入都可能被当公式。前面垫个单引号挡住。
+  if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+};
+
+export function exportJiraCsv(rawInput = {}) {
+  const input = asObject(rawInput);
+  if (input.reports === undefined || input.reports === null)
+    throw new Error("export-jira-csv: missing required field: reports");
+  if (hasField(input, "asOf")) parseIsoDate(input.asOf, "asOf");
+  const uniqueOnly = parseBool(input.uniqueOnly, "uniqueOnly") !== false;
+  let projectKey = null;
+  if (hasField(input, "projectKey")) {
+    projectKey = String(input.projectKey).trim();
+    if (!/^[A-Z][A-Z0-9_]{1,9}$/.test(projectKey))
+      throw new Error(`invalid projectKey: ${echo(input.projectKey)} (expected e.g. SEC, uppercase letters/digits)`);
+  }
+  const batch = triageBatch({ reports: input.reports,
+    ...(hasField(input, "asOf") ? { asOf: input.asOf } : {}) });
+  const clusterByRep = new Map(batch.clusters.map(c =>
+    [c.representative, c.members]));
+  const inCluster = new Set(batch.clusters.flatMap(c => c.members));
+  const kept = batch.queue.filter(q =>
+    !uniqueOnly || !inCluster.has(q.index) || clusterByRep.has(q.index));
+  const head = [...(projectKey ? ["Project Key"] : []),
+    "Summary", "Description", "Issue Type", "Priority", "Labels", "Component/s"];
+  const rows = kept.map((q) => {
+    const raw = asObject(input.reports[q.index]);
+    const draft = generateJiraIssue(raw);
+    const members = uniqueOnly ? clusterByRep.get(q.index) : null;
+    const description = members && members.length > 1
+      ? draft.description +
+        `\n\nDuplicate reports collapsed into this issue: ${members.length - 1} ` +
+        `(batch indexes ${members.filter(i => i !== q.index).join(", ")})`
+      : draft.description;
+    return [...(projectKey ? [projectKey] : []),
+      draft.summary, description, draft.issuetype, draft.priority,
+      draft.labels.join(";"),
+      typeof raw.component === "string" ? truncate(raw.component.trim(), MAX_COMPONENT) : "",
+    ].map(csvEscape).join(",");
+  });
+  const duplicatesCollapsed = batch.queue.length - kept.length;
+  return { format: "jira-csv", exported: rows.length, uniqueOnly,
+    duplicatesCollapsed, failed: batch.failed, dropped: batch.dropped,
+    errors: batch.errors,
+    csv: [head.join(","), ...rows].join("\n") + "\n",
+    note: "Jira CSV importer columns (Summary/Description/Issue Type/Priority/" +
+      "Labels/Component/s); labels semicolon-separated; duplicate clusters " +
+      "collapse to the representative by default (uniqueOnly:false exports " +
+      "every report); failed reports counted, not exported" };
 }

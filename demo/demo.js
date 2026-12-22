@@ -1,4 +1,4 @@
-import { scoreVuln, generateJiraIssue, triageBatch, findDuplicates, compareBatches, importSarif, exportSarif } from "../src/lib/triage.js";
+import { scoreVuln, generateJiraIssue, triageBatch, findDuplicates, compareBatches, importSarif, exportSarif, importCsv, exportJiraCsv } from "../src/lib/triage.js";
 import reports from "./reports.json" with { type: "json" };
 import { readFileSync } from "node:fs";
 // .sarif 扩展名 node 的 json import 不认，老实读文件 parse
@@ -92,3 +92,27 @@ for (const r of expRun.results)
   console.log(`  ${r.level} ${r.ruleId} score ${r.properties.score} ` +
     `security-severity ${r.properties["security-severity"]} ${r.message.text.split("\n")[0]}`);
 console.log(`  roundtrip import: ${importSarif({ sarif: exported.sarif }).imported} back in`);
+
+// triage 的人手里最多的其实是表格。Jira 导出的 issue 列表
+// 直接排队：Summary 是标题，Duplicate 那行跳过并计数，
+// 队列 index 是表格行号，回 spreadsheet 能找到。
+const jiraCsv = [
+  "Issue key,Summary,Description,Status,Priority,Created,Component/s",
+  'SEC-1,"Exported provider, leaks contacts","any app can read contacts",Open,High,23/Dec/26,com.example.ContactsProvider',
+  "SEC-2,old duplicate,,Duplicate,Low,2026-01-01,",
+  "SEC-3,silent install no signature check,,In Progress,Highest,2026-12-20,com.example.InstallService",
+].join("\n");
+const csvImp = importCsv({ csv: jiraCsv, asOf: "2026-12-30" });
+console.log(`\ncsv import (jira export): ${csvImp.totalRows} rows, ${csvImp.imported} imported, ` +
+  `skipped closed ${csvImp.skipped.closed}`);
+for (const q of csvImp.queue)
+  console.log(`  row ${q.source.row} ${q.severity} ${q.score}/100 ${q.title}`);
+
+// 反方向：队列吐成 Jira CSV importer 的文件，一行一张单，
+// 批量建单不用一张张 generate-jira-issue。只打表头和行数，
+// description 太长不全打。
+const jiraOut = exportJiraCsv({ reports, projectKey: "SEC" });
+console.log(`\njira-csv export: ${jiraOut.exported} rows, ` +
+  `${jiraOut.duplicatesCollapsed} duplicates collapsed`);
+console.log("  " + jiraOut.csv.split("\n")[0]);
+console.log(`  roundtrip import: ${importCsv({ csv: jiraOut.csv }).imported} back in`);

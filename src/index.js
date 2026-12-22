@@ -13,6 +13,8 @@ export const mapCweAction = handlers.mapCweAction;
 export const compareBatchesAction = handlers.compareBatchesAction;
 export const importSarifAction = handlers.importSarifAction;
 export const exportSarifAction = handlers.exportSarifAction;
+export const importCsvAction = handlers.importCsvAction;
+export const exportJiraCsvAction = handlers.exportJiraCsvAction;
 
 export async function generateJiraIssueAction(payload) {
   return handlers.generateJiraIssueAction(payload, (body) =>

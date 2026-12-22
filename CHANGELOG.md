@@ -1,5 +1,38 @@
 # changelog
 
+## 3.9.0
+
+- 12th + 13th tools, CSV both ways. triage people live in
+  spreadsheets: `import-csv` eats a Jira issue export /
+  HackerOne / Bugcrowd export / your own sheet and returns
+  the ranked queue, `export-jira-csv` turns a batch into
+  Jira CSV importer rows for bulk create instead of filing
+  issues one by one
+- import: RFC4180-ish parser (quoted commas/newlines, BOM,
+  CRLF), delimiter sniffed comma/semicolon/tab, header
+  aliases mapped (Jira Summary=title when Description is
+  present, severity_rating, Issue key, Created incl.
+  23/Dec/26 dates), closed/resolved/duplicate rows skipped
+  and counted (`includeClosed` digs them back), unmapped
+  columns listed in ignoredColumns not guessed, ragged rows
+  fail alone with their spreadsheet row number, impact from
+  impact > severity/risk > Jira priority > CVSS band, over
+  100 rows keeps the highest scored. ambiguous dates
+  (03/04/2026) left unset with a warning, never guessed
+- export: Summary/Description/Issue Type/Priority/Labels/
+  Component/s columns, labels semicolon-separated, optional
+  Project Key column, duplicates collapse to the
+  representative (count noted in the description),
+  formula-injection cells (=cmd|...) neutralised. file
+  only — importing it in Jira stays an explicit human step
+- cli: `batch jira-export.csv`, CSV sniffed on stdin too,
+  `--compare` takes CSV on either side (issue key matches
+  after a retitle), `--format jira-csv --project-key SEC`,
+  `--include-closed`. queue index is the spreadsheet row
+- deployed Forge is still 3.2.1 (7 tools), this is local
+  until the next `forge deploy`
+- 162 tests
+
 ## 3.8.0
 
 - 11th tool `export-sarif`: batch in, SARIF 2.1.0 log out, for
