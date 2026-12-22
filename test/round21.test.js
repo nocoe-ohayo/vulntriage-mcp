@@ -136,6 +136,6 @@ test("cli + local MCP: --jira-diff with owners, conflicts rejected", () => {
   const res = spawnSync(process.execPath, ["src/mcp-local.js"],
     { input, encoding: "utf8", timeout: 10000 });
   const replies = res.stdout.trim().split("\n").map(l => JSON.parse(l));
-  assert.equal(replies[0].result.tools.length, 24);
+  assert.equal(replies[0].result.tools.length, 25);
   assert.match(replies[1].result.content[0].text, /"create": 1/);
 });

@@ -132,7 +132,7 @@ test("local MCP: component_risk listed and callable", () => {
   assert.equal(res.status, 0, res.stderr);
   const replies = res.stdout.trim().split("\n").map(l => JSON.parse(l));
   const names = replies[0].result.tools.map(t => t.name);
-  assert.equal(names.length, 24);
+  assert.equal(names.length, 25);
   assert.ok(names.includes("component_risk"));
   assert.match(replies[1].result.content[0].text, /"maxScore": 96/);
 });

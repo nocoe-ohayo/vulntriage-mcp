@@ -1,5 +1,22 @@
 # changelog
 
+## 3.20.0
+
+- 25th tool `duplicate-merge-plan`: dedupe says these
+  are the same bug, then what. per cluster: keep the
+  highest-scored report, fill fields it is missing from
+  cluster mates (source index named), earliest
+  reportedAt and widest affectedVersions win, conflicting
+  fields listed for a human instead of silently picking
+  one (title rewording is not a conflict), merged report
+  rescored with the delta shown, close-as-duplicate
+  drafts. plan only, closes nothing
+- cli: `batch reports.json --merge-plan [--as-of
+  YYYY-MM-DD]` (json/md)
+- deployed Forge is still 3.2.1 (7 tools), this is local
+  until the next `forge deploy`
+- 242 tests
+
 ## 3.19.0
 
 - 24th tool `jira-update-diff`: next batch comes in,

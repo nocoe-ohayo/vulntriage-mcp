@@ -10,7 +10,7 @@ const EXPLOITABILITY = { theoretical: 0.3, poc: 0.6, functional: 0.85, weaponize
 export const MAX_BATCH = 100;
 // SARIF driver / MCP serverInfo 报的版本，跟 package.json 一起 bump，
 // test 里盯着两边对齐，别只改一边。
-export const VERSION = "3.19.0";
+export const VERSION = "3.20.0";
 const MAX_OUT = 50; // pairs/matches 最多回 50 条，100 条全同就是 4950 对，全塞回去 agent 上下文先爆了
 const MAX_TITLE = 255;      // Jira summary 上限就是 255
 const MAX_SUMMARY = 5000;   // description 里 summary 段的截断
@@ -3450,4 +3450,143 @@ export function jiraUpdateDiff(rawInput = {}) {
       "matching is exact id/jiraKey or exact title/summary, never " +
       "fuzzy. notInBatch means absent from this batch, not proof " +
       "of a fix" };
+}
+
+// ---- 3.20: 重复合并计划 ----
+// 查重说这几份是同一个洞，然后呢。关哪张、留哪张、
+// 被关那张里独有的字段（更早的 reportedAt、持久化、
+// 版本范围）会不会跟着一起没了，以前全靠人肉对。
+// 这里出合并计划：代表留分最高那份，缺的字段从同簇
+// 其它份里补（注明从哪份补的），字段互相打架的单独
+// 列冲突不替人拍板，reportedAt 取最早（SLA 从第一次
+// 有人报那天算），affectedVersions 取最大。合并后
+// 重新打一分，分数动没动摆明面上。只出计划，不关单、
+// 不改报告，关单话术是草稿。
+const MERGE_FIELDS = ["title", "summary", "component", "componentType",
+  "impact", "exploitability", "exported", "permissionGuard",
+  "requiresUserInteraction", "privilegeEscalation", "persistent",
+  "reportedAt", "affectedVersions"];
+// 标题/摘要换个说法不叫冲突，叫改写；reportedAt/
+// affectedVersions 有明规则（取早/取大）也不算；
+// 其余字段两边写得不一样才是真打架，要人看。
+const MERGE_CONFLICT_FIELDS = MERGE_FIELDS.filter(f =>
+  !["title", "summary", "reportedAt", "affectedVersions"].includes(f));
+export function duplicateMergePlan(rawInput = {}) {
+  const input = asObject(rawInput);
+  const batch = batchOf(input, "duplicate-merge-plan");
+  const rawReports = Array.isArray(input.reports) ? input.reports : [];
+  const queueByIndex = new Map(batch.queue.map(q => [q.index, q]));
+  const expanded = (i) => {
+    try { return expandFlags(rawReports[i] || {}); }
+    catch { return { ...(rawReports[i] || {}) }; }
+  };
+  const stated = (r, f) => r[f] !== undefined && r[f] !== null && r[f] !== "";
+  const plans = batch.clusters.map(cluster => {
+    // 成员按分排，补字段时先拿分高那份的，它写得通常最全
+    const members = cluster.members
+      .filter(i => queueByIndex.has(i))
+      .sort((a, b) => queueByIndex.get(b).score -
+        queueByIndex.get(a).score || a - b);
+    const rep = cluster.representative;
+    const repRaw = expanded(rep);
+    const merged = {};
+    const filledFrom = [];
+    for (const f of MERGE_FIELDS) {
+      if (stated(repRaw, f)) { merged[f] = repRaw[f]; continue; }
+      const donor = members.find(i => i !== rep && stated(expanded(i), f));
+      if (donor !== undefined) {
+        merged[f] = expanded(donor)[f];
+        filledFrom.push({ field: f, fromIndex: donor });
+      }
+    }
+    // reportedAt 取最早、版本数取最大，代表那份写得晚
+    // 不代表洞是那天才有的
+    const dates = members.filter(i => stated(expanded(i), "reportedAt"))
+      .map(i => ({ i, day: String(expanded(i).reportedAt).slice(0, 10) }))
+      .sort((a, b) => a.day.localeCompare(b.day));
+    if (dates.length && merged.reportedAt !== expanded(dates[0].i).reportedAt) {
+      merged.reportedAt = expanded(dates[0].i).reportedAt;
+      if (!filledFrom.some(x => x.field === "reportedAt"))
+        filledFrom.push({ field: "reportedAt", fromIndex: dates[0].i,
+          reason: "earliest reportedAt in the cluster" });
+    }
+    const versions = members
+      .map(i => ({ i, n: Number(expanded(i).affectedVersions) }))
+      .filter(x => Number.isFinite(x.n));
+    if (versions.length) {
+      const widest = versions.sort((a, b) => b.n - a.n)[0];
+      if (merged.affectedVersions !== widest.n) {
+        merged.affectedVersions = widest.n;
+        if (!filledFrom.some(x => x.field === "affectedVersions"))
+          filledFrom.push({ field: "affectedVersions",
+            fromIndex: widest.i, reason: "widest version range in the cluster" });
+      }
+    }
+    const conflicts = [];
+    for (const f of MERGE_CONFLICT_FIELDS) {
+      const byValue = new Map();
+      for (const i of members) {
+        const r = expanded(i);
+        if (!stated(r, f)) continue;
+        const key = String(r[f]).trim().toLowerCase();
+        if (!byValue.has(key)) byValue.set(key, { value: r[f], indices: [] });
+        byValue.get(key).indices.push(i);
+      }
+      if (byValue.size > 1)
+        conflicts.push({ field: f, values: [...byValue.values()],
+          kept: stated(merged, f) ? merged[f] : null });
+    }
+    let mergedScore = null, mergedSeverity = null, mergedError = null;
+    try {
+      const s = scoreVuln({ ...merged,
+        ...(hasField(input, "asOf") ? { asOf: input.asOf } : {}) });
+      mergedScore = s.score; mergedSeverity = s.severity;
+    } catch (e) { mergedError = String(e?.message || e); }
+    const repQ = queueByIndex.get(rep);
+    const repKey = [rawReports[rep]?.jiraKey, rawReports[rep]?.id]
+      .find(v => typeof v === "string" && v.trim());
+    return {
+      canonical: { index: rep, title: repQ.title, score: repQ.score,
+        severity: repQ.severity,
+        ...(repKey ? { key: repKey } : {}) },
+      members: members.map(i => ({ index: i,
+        title: queueByIndex.get(i).title,
+        score: queueByIndex.get(i).score,
+        severity: queueByIndex.get(i).severity,
+        canonical: i === rep })),
+      merged, filledFrom, conflicts,
+      mergedScore, mergedSeverity,
+      scoreDelta: mergedScore === null ? null : mergedScore - repQ.score,
+      ...(mergedError ? { mergedError } : {}),
+      closeDrafts: members.filter(i => i !== rep).map(i => ({
+        index: i,
+        text: `Duplicate of ${repKey || "#" + rep} ` +
+          `("${truncate(repQ.title, 120)}"). ` +
+          "Same root cause; fields only present here were " +
+          "merged into the canonical report. Closing as duplicate.",
+      })),
+    };
+  }).sort((a, b) => b.canonical.score - a.canonical.score ||
+    a.canonical.index - b.canonical.index);
+  const inClusters = new Set(batch.clusters.flatMap(c => c.members));
+  const singletons = batch.queue.filter(q => !inClusters.has(q.index)).length;
+  const warnings = [];
+  const conflicted = plans.filter(p => p.conflicts.length).length;
+  if (conflicted)
+    warnings.push(`${conflicted} cluster(s) have conflicting fields; ` +
+      "the plan keeps the canonical value and lists the rest, " +
+      "a human decides which one is right");
+  return { ...(hasField(input, "asOf")
+      ? { asOf: parseIsoDate(input.asOf, "asOf").day } : {}),
+    summary: { reports: batch.count, uniqueReports: batch.uniqueCount,
+      clusters: plans.length, singletons,
+      reportsToClose: plans.reduce((a, p) => a + p.closeDrafts.length, 0),
+      clustersWithConflicts: conflicted,
+      fieldsFilled: plans.reduce((a, p) => a + p.filledFrom.length, 0) },
+    plans, warnings,
+    failed: batch.failed, dropped: batch.dropped, errors: batch.errors,
+    note: "plan only, nothing is closed or edited; canonical is the " +
+      "highest-scored member, missing fields are filled from cluster " +
+      "mates (earliest reportedAt, widest affectedVersions), " +
+      "conflicting fields are listed, not resolved" };
 }

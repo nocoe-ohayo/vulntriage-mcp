@@ -27,6 +27,7 @@ modules:
         - exposure-summary
         - notification-payloads
         - jira-update-diff
+        - duplicate-merge-plan
   action:
     - key: score-vuln
       name: Score Android vulnerability
@@ -427,6 +428,20 @@ modules:
         existing: { title: Existing Jira issues JSON array as string, type: string, required: true, description: "JSON array of {jiraKey, title, priority, labels, status, assignee} as a string" }
         owners: { title: Owners JSON object as string, type: string, required: false, description: "JSON object mapping component class to owner; enables assignee diff" }
         asOf: { title: As-of date (ISO, for SLA status), type: string, required: false, description: "ISO date to judge SLA status against, e.g. 2026-12-23" }
+    - key: duplicate-merge-plan
+      name: Duplicate merge plan
+      function: mergePlanFn
+      actionVerb: GET
+      description: >
+        Plan how to merge each duplicate cluster: canonical report
+        (highest scored), fields filled in from cluster mates with
+        their source index, conflicting fields listed for a human
+        (title rewording is not a conflict), earliest reportedAt
+        and widest affectedVersions kept, merged report rescored,
+        close-as-duplicate drafts. Plan only, closes nothing.
+      inputs:
+        reports: { title: Reports JSON array as string, type: string, required: true, description: "JSON array of reports as a string" }
+        asOf: { title: As-of date (ISO, for SLA status), type: string, required: false, description: "ISO date to judge SLA status against, e.g. 2026-12-23" }
   function:
     - key: scoreVulnFn
       handler: index.scoreVulnAction
@@ -476,6 +491,8 @@ modules:
       handler: index.notificationPayloadsAction
     - key: jiraDiffFn
       handler: index.jiraUpdateDiffAction
+    - key: mergePlanFn
+      handler: index.duplicateMergePlanAction
 permissions:
   # 只建单、从不读单，write 就够了（以前还带 read，权限过宽）
   scopes:
