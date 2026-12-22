@@ -1,0 +1,228 @@
+# VulnTriage MCP for Jira
+
+[English](README.md) | 简体中文
+
+[![test](https://github.com/nocoe-ohayo/vulntriage-mcp/actions/workflows/test.yml/badge.svg)](https://github.com/nocoe-ohayo/vulntriage-mcp/actions/workflows/test.yml)
+
+演示视频先看：https://youtu.be/jKtHPykmuuk
+
+行，bug 报告的问题。
+
+早上，有人用中文报。导出的 ContactsProvider。没权限守着。
+任何 app 都能读通讯录。
+
+下午，同一个 bug 又来。这次英文。"unguarded exported provider leaks contacts DB"。
+
+然后扫描器报第三次。措辞又不一样。
+
+bro 这是同一个 bug。三个工单。而且人们还在吵严重程度。
+还没人写 jira issue。
+
+我做 android 安全。找 bug 还行。分诊是烦人的部分。
+所以我给 Codegeist 2026 做了这个。Apps for Software Teams。
+也在冲 Atlassian MCP 奖。
+
+7 个 MCP 工具。Rovo agent 在 Jira 里调它们。给报告打分。
+查重。算 CVSS。起草 jira issue。
+
+打分是规则。我写的。不是 LLM。同样的报告，同样的分，
+每次都一样。而且它告诉你为什么。哪个因素把分推上去，
+哪个往下拉。你不同意？行。至少你看得见为什么。
+
+![npm run demo 输出：五份乱糟糟的收件箱报告按到达顺序打分、队列、中英重复匹配、Jira 草稿头](docs/demo.png)
+
+真 Rovo 跑的，真的那次：静默安装报告。导出的 installer
+service。第三方 app 装包，用户什么都不用确认。
+
+96/100 分。Critical。CVSS 3.1 是 9.3。CVSS 4.0 是 9.4。
+两个都进 Jira Bug。标签也进，`cvss-9.3` 和 `cvss4-9.4`。666
+
+本地 `npm run demo`，收件箱顺序，不排序。有一份报告连
+impact 都没填。没事，默认值顶上，它会明说。
+
+## 工具
+
+Forge `rovo:mcp` 模块。7 个工具。
+
+| 工具 | 它干啥 |
+|---|---|
+| `score-vuln` | 0–100 分。严重程度封顶在 impact 档。SLA 天数。赏金区间（粗的）。逐因素理由。一致性警告。里面带 CVSS 3.1 + 4.0 |
+| `classify-component` | 组件 -> 攻击面类别。provider、deeplink/WebView、installer/OTA、TEE、native，那种 |
+| `suggest-remediation` | 那个类别的修复步骤。加验证清单 |
+| `generate-jira-issue` | Jira Bug 草稿，能直接报。只有 `create=true` + 项目 key 才真创建。明示的 |
+| `triage-batch` | 一批报告进。排好序的队列出。疑似重复标出来 |
+| `export-cvss` | CVSS 3.1 或 4.0。从分诊字段推导指标，带理由。任何指标可覆盖。或者给它向量，它打分。版本自动认 |
+| `find-duplicates` | 查重。token 相似度 + 中英概念相似度。展示共享词/概念。没 embedding |
+
+分数看：impact、exploitability、导出没权限、用户交互、
+提权、持久化、版本扩散。
+
+基本就是分诊的人吵的那些。
+
+## CVSS 部分
+
+3.1 严格跟 FIRST 规范。向上取整规则包括。
+
+4.0 用官方 MacroVector 查表。270 条。来自 FIRST 参考实现，
+BSD-2-Clause。加插值。
+
+测试查已知向量。3.1 `AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H` = 9.8。
+4.0 `…/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N` = 9.3。
+
+想要 4.0？给 `export-cvss` 传 `cvssVersion: "4.0"`。
+或者直接给 `CVSS:4.0/…` 向量。它自己认。
+
+## 查重部分
+
+token 化 title/summary/component。camelCase 切。包名切。
+停用词扔掉。中文用 `Intl.Segmenter` + 字符 bigram。
+然后 token Jaccard。
+
+第二个信号：概念表。中英文关键词 -> 同一个概念。
+联系人/contacts。静默安装/silent install。中间人/MITM。
+所以中文报告和英文报告，几乎没有共享 token，照样匹配。
+
+同组件 +0.15。同类别 +0.05。数据类型冲突（通讯录 vs 短信
+provider）把分压到 `duplicate` 以下。不想误合并。
+
+判定：`duplicate` ≥ 0.60。`likely-duplicate` ≥ 0.40。
+`possible-duplicate` ≥ 0.25。每个判定展示共享词/概念。
+不是黑盒。
+
+demo 里通讯录 bug 先中文来，然后英文又来。
+token Jaccard 是 0.128，基本没有。概念匹配把它带到
+0.8，duplicate。这正是第二个信号的全部意义。
+
+在 40 对上测的。我标的。20 对重复，20 对不同。
+en–en、zh–zh、zh–en。难负例在里面。
+[docs/dedupe-eval.md](docs/dedupe-eval.md)。复现：`npm run eval:dedupe`
+
+| 阈值 | TP | FP | FN | TN | precision | recall |
+|---|---|---|---|---|---|---|
+| ≥ 0.40（标出来人工看） | 20 | 5 | 0 | 15 | 0.800 | 1.000 |
+| ≥ 0.60（`duplicate`） | 20 | 0 | 0 | 20 | 1.000 | 1.000 |
+
+8 对跨语言重复。全判 `duplicate`。概念表之前它们是
+0.00–0.29。`distinct`。lol。
+
+但老实说：集合是合成的。我写的。回归基准。
+不是留出集证据。
+
+## 本地试
+
+不需要 Atlassian 账号。Node.js ≥ 20。
+
+```bash
+npm test            # 77 个单元测试。CVSS 向量、handler、MCP 冒烟、查重 eval
+npm run demo        # 5 份示例报告，故意乱的。打分、查重、队列、jira 草稿头
+npm run mcp:local   # stdio MCP server。把 MCP 客户端指过来
+npm run eval:dedupe # 40 对标注的 precision/recall
+```
+
+命名那事：Forge/Rovo 工具用连字符。`score-vuln`。
+那是 Forge action-key 风格。本地 MCP 用下划线。`score_vuln`。
+正常 MCP 惯例。同样的 7 个工具。同样的函数。只是拼写不同。
+
+## Claude / Cursor，本地 MCP
+
+先 clone。把客户端指到 stdio server。没 Atlassian 账号。
+没 API key。全本地。Node.js ≥ 20。
+
+```json
+{
+  "mcpServers": {
+    "vulntriage": {
+      "command": "node",
+      "args": ["/absolute/path/to/vulntriage-mcp/src/mcp-local.js"]
+    }
+  }
+}
+```
+
+Claude Desktop：粘进 `claude_desktop_config.json`。
+Settings → Developer → Edit Config。重启。找不到 node？
+GUI app 有时候不继承 shell PATH。跑 `which node`。
+windows `where node`。把绝对路径当 `command`。
+比如 `"/opt/homebrew/bin/node"`。
+
+Cursor：项目里 `.cursor/mcp.json`。或者全局 `~/.cursor/mcp.json`。
+
+Claude Code：`claude mcp add vulntriage -- node /absolute/path/to/vulntriage-mcp/src/mcp-local.js`
+
+本地 server 不能创建 Jira issue。只能草稿。永远。
+`create: true` 连本地 schema 里都没有。忽略。创建要
+Forge/Rovo 版。那边 `create=true` + 项目 key，
+通过 `api.asUser()` 报。项目没有 Bug 类型，或者 priority
+不在创建界面上？它会重试一次 Task，没 priority，
+结果里明说 `fallback: "task-no-priority"`。
+也可以直接传 `issuetype`。
+
+然后问它：*"Score this report: exported ContactsProvider, no permission guard, high impact, functional exploit"*
+
+或者给一批。让它排队列。
+
+## 部署到 Atlassian
+
+需要免费 Atlassian Cloud 开发者站点。Jira。Rovo 开着。
+Forge CLI ≥ 13.3.0。
+
+```bash
+npm install -g @forge/cli@latest
+forge login
+forge register          # 把真 app.id 写进 manifest.yml
+forge deploy -e production
+forge install --site <your-site>.atlassian.net --product Jira -e production
+# 安装链接：developer console → app → Distribution →
+# Distribution controls → Edit → Sharing → 选 Jira → 复制链接
+```
+
+然后 Jira：Ask Rovo → Create agent → Add tools → Connected apps → VulnTriage MCP。
+
+问同样的事：*"Score this report: exported ContactsProvider, no permission guard, high impact, functional exploit."*
+
+版本：`package.json` 现在 3.2.1。本地 MCP server 报同样的。
+跟部署的 Forge 版本走，7 工具构建。Forge 每次 `forge deploy`
+分配自己的部署版本号。重新部署后 console 可能显示更新的
+数字，直到 package.json 升。`manifest.yml` 的工具面是事实来源。
+
+## 限制，直说
+
+查重数字：40 对，我标的。回归检查。不是对你报告的证据。
+
+中英匹配：概念表我手写的。没想到措辞？漏过去。
+
+赏金区间：粗猜。只帮排序。不是真赔付表。别拿去跟研究员报价 bro。
+
+本地 MCP：只能草稿。创建要 Forge。
+
+Forge manifest 输入故意精简。超过 10 个输入，action 被拒。
+输入没描述的话 Rovo Studio 悄悄藏工具。血的教训。
+commit 历史里有。
+
+## 代码布局
+
+```
+manifest.yml        rovo:mcp 模块 + 7 个 action，只写 jira-work scope
+src/index.js        Forge 入口。把真 Jira 创建接进 handler
+src/handlers.js     handler 逻辑。JSON 字符串回退、草稿 vs 创建闸门
+src/lib/triage.js   纯核心。打分/CVSS/查重/修复。没 I/O
+src/mcp-local.js    stdio MCP server。同样的工具，本地
+demo/               示例收件箱报告 + demo runner
+eval/               标注查重对（40）+ precision/recall runner
+test/               node:test 测试。核心 + handler + manifest 一致性
+```
+
+安全：打分工具只读。`actionType: GET`。唯一写路径需要
+明示 `create=true`。跑 `api.asUser()`。所以报不了用户自己
+报不了的 issue。
+
+隐私：不收集、不存、不发个人数据。[PRIVACY.md](PRIVACY.md)。
+条款：[TERMS.md](TERMS.md)。MIT：[LICENSE](LICENSE)。
+
+## 我做的别的
+
+[metaxray](https://github.com/nocoe-ohayo/metaxray) 浏览器里查/清图片元数据，不上传。
+[cn-sdk-atlas](https://github.com/nocoe-ohayo/cn-sdk-atlas) 国产 android SDK 指纹，目前 63 个。
+[apkhawk](https://github.com/nocoe-ohayo/apkhawk) APK 扫描 CLI，57 条规则，SARIF。
+[android-vuln-hunter-skills](https://github.com/nocoe-ohayo/android-vuln-hunter-skills) 19 个审计 APK 的 agent skill。
+vulntriage-mcp 就是这个。

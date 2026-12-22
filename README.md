@@ -1,8 +1,10 @@
 # VulnTriage MCP for Jira
 
+English | [简体中文](README.zh-CN.md)
+
 [![test](https://github.com/nocoe-ohayo/vulntriage-mcp/actions/workflows/test.yml/badge.svg)](https://github.com/nocoe-ohayo/vulntriage-mcp/actions/workflows/test.yml)
 
-demo video first: https://youtu.be/8OhWtxxqnZ0
+demo video first: https://youtu.be/jKtHPykmuuk
 
 ok so. the bug report problem.
 
