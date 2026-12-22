@@ -167,7 +167,7 @@ test("local MCP: new tools listed and callable", () => {
   assert.equal(res.status, 0, res.stderr);
   const replies = res.stdout.trim().split("\n").map(l => JSON.parse(l));
   const names = replies[0].result.tools.map(t => t.name);
-  assert.equal(names.length, 26);
+  assert.equal(names.length, 27);
   for (const n of ["route_owners", "plan_fix_sprint", "export_report"])
     assert.ok(names.includes(n), n);
   assert.match(replies[1].result.content[0].text, /"selectedCount"/);

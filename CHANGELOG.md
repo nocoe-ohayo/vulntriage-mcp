@@ -1,5 +1,24 @@
 # changelog
 
+## 3.22.0
+
+- 27th tool `sibling-patterns`: dedupe finds the same
+  bug filed twice, this finds different bugs with the
+  same root-cause shape. unique reports (duplicates
+  collapsed first) grouped by component class + top CWE
+  candidate, shared concepts named, severity mix,
+  distinct components, audit hint for checking the
+  sibling components before the next report lands.
+  `minGroupSize` default 2. no CWE candidate means
+  counted and left out, not forced into a group.
+  groups are leads, not proof the siblings are
+  vulnerable
+- cli: `batch reports.json --siblings [--min-group N]
+  [--as-of YYYY-MM-DD]` (json/md)
+- deployed Forge is still 3.2.1 (7 tools), this is local
+  until the next `forge deploy`
+- 256 tests
+
 ## 3.21.0
 
 - 26th tool `redaction-check`: reports go to vendors,

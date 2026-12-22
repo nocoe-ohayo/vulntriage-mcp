@@ -22,7 +22,7 @@ bro 这是同一个 bug。三个工单。而且人们还在吵严重程度。
 所以我给 Codegeist 2026 做了这个。Apps for Software Teams。
 也在冲 Atlassian MCP 奖。
 
-26 个 MCP 工具。Rovo agent 在 Jira 里调它们。给报告打分。
+27 个 MCP 工具。Rovo agent 在 Jira 里调它们。给报告打分。
 查重。算 CVSS。起草 jira issue。
 
 打分是规则。我写的。不是 LLM。同样的报告，同样的分，
@@ -74,7 +74,7 @@ npm run example
 
 ## 工具
 
-Forge `rovo:mcp` 模块。26 个工具。
+Forge `rovo:mcp` 模块。27 个工具。
 
 | 工具 | 它干啥 |
 |---|---|
@@ -106,6 +106,7 @@ Forge `rovo:mcp` 模块。26 个工具。
 | `jira-update-diff` | 一批报告 + Jira 现有单子快照进，批量更新 diff 出：要建 / 要改（priority、labels、assignee、reopen）/ 没变 / 不在这批里。只认 id 全等或标题全等，绝不模糊，认错单就是改错单。只出 diff，不真改 |
 | `duplicate-merge-plan` | 一批报告进，每个重复簇一份合并计划出。留分最高那份。它缺的字段从同簇其它份补，注明来源。字段打架的列出来，人来拍板，标题换说法不算冲突。`reportedAt` 取最早，版本范围取最大。合并完重新打分。带关单话术草稿。只出计划，不真关 |
 | `redaction-check` | 一批报告进，密钥/PII 扫描出，发给厂商或贴周报之前先过一遍。私钥、AWS key、JWT、bearer token、URL 里带的密码、写明名字的 secret、邮箱、长 hex、IP。值一律打码，绝不回显原文，标题里命中的也替换。逐份 verdict：do-not-share / review / shareable。已经打过码的文本不误报。只是模式扫描，扫干净不等于真干净 |
+| `sibling-patterns` | 一批报告进，同类扎堆的组出。唯一洞（重复先折叠）按组件类 + top CWE 分组。不同的洞，同一个根因形状。共享概念、严重度构成、涉及几个组件、审计兄弟组件的提示。没 CWE 候选的计数明说，不硬凑组。只是线索，不证明兄弟组件真有洞 |
 
 分数看：impact、exploitability、导出没权限、用户交互、
 提权、持久化、版本扩散。
@@ -166,7 +167,7 @@ en–en、zh–zh、zh–en。难负例在里面。
 不需要 Atlassian 账号。Node.js ≥ 20。
 
 ```bash
-npm test            # 249 个单元测试。CVSS 向量、handler、MCP 冒烟、查重 eval、CLI、模糊输入
+npm test            # 256 个单元测试。CVSS 向量、handler、MCP 冒烟、查重 eval、CLI、模糊输入
 npm run demo        # 5 份示例报告，故意乱的。打分、查重、队列、jira 草稿头、SARIF 导入+导出
 npm run mcp:local   # stdio MCP server。把 MCP 客户端指过来
 npm run eval:dedupe # 40 对标注的 precision/recall
@@ -174,7 +175,7 @@ npm run eval:dedupe # 40 对标注的 precision/recall
 
 命名那事：Forge/Rovo 工具用连字符。`score-vuln`。
 那是 Forge action-key 风格。本地 MCP 用下划线。`score_vuln`。
-正常 MCP 惯例。同样的 26 个工具。同样的函数。只是拼写不同。
+正常 MCP 惯例。同样的 27 个工具。同样的函数。只是拼写不同。
 
 ## 命令行，给人用的
 
@@ -205,6 +206,7 @@ node src/cli.js batch reports.json --notify --owners owners.json --as-of 2026-12
 node src/cli.js batch reports.json --jira-diff existing.json --owners owners.json --format md
 node src/cli.js batch reports.json --merge-plan --format md
 node src/cli.js batch reports.json --redaction-check --format md
+node src/cli.js batch reports.json --siblings --format md
 ```
 
 json 给脚本。md 贴周报。csv 扔表格。
@@ -330,7 +332,7 @@ forge install --site <your-site>.atlassian.net --product Jira -e production
 
 问同样的事：*"Score this report: exported ContactsProvider, no permission guard, high impact, functional exploit."*
 
-版本：`package.json` 现在 3.21.0，本地版 26 个工具（最新 `redaction-check`）加 CLI。线上 Forge 还是 3.2.1 的 7 工具版，下次 `forge deploy` 才上去。
+版本：`package.json` 现在 3.22.0，本地版 27 个工具（最新 `sibling-patterns`）加 CLI。线上 Forge 还是 3.2.1 的 7 工具版，下次 `forge deploy` 才上去。
 跟部署的 Forge 版本走，7 工具构建。Forge 每次 `forge deploy`
 分配自己的部署版本号。重新部署后 console 可能显示更新的
 数字，直到 package.json 升。`manifest.yml` 的工具面是事实来源。
@@ -352,7 +354,7 @@ commit 历史里有。
 ## 代码布局
 
 ```
-manifest.yml        rovo:mcp 模块 + 26 个 action，只写 jira-work scope
+manifest.yml        rovo:mcp 模块 + 27 个 action，只写 jira-work scope
 src/index.js        Forge 入口。把真 Jira 创建接进 handler
 src/handlers.js     handler 逻辑。JSON 字符串回退、草稿 vs 创建闸门
 src/lib/triage.js   纯核心。打分/CVSS/查重/修复。没 I/O

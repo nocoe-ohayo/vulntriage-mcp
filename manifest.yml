@@ -29,6 +29,7 @@ modules:
         - jira-update-diff
         - duplicate-merge-plan
         - redaction-check
+        - sibling-patterns
   action:
     - key: score-vuln
       name: Score Android vulnerability
@@ -457,6 +458,22 @@ modules:
         Pattern scan only, no findings is not proof of clean.
       inputs:
         reports: { title: Reports JSON array as string, type: string, required: true, description: "JSON array of reports as a string" }
+    - key: sibling-patterns
+      name: Sibling pattern groups
+      function: siblingFn
+      actionVerb: GET
+      description: >
+        Group unique reports (duplicates already collapsed) by
+        component class and top CWE candidate: different bugs,
+        same root-cause shape. Shared concepts, severity mix,
+        distinct components, and an audit hint for checking
+        sibling components. Reports with no CWE candidate are
+        counted, not forced into a group. Groups are leads,
+        not proof the siblings are vulnerable.
+      inputs:
+        reports: { title: Reports JSON array as string, type: string, required: true, description: "JSON array of reports as a string" }
+        asOf: { title: As-of date (ISO, for SLA status), type: string, required: false, description: "ISO date to judge SLA status against, e.g. 2026-12-23" }
+        minGroupSize: { title: Minimum group size, type: number, required: false, description: "Smallest pattern group to return, default 2, range 2-10" }
   function:
     - key: scoreVulnFn
       handler: index.scoreVulnAction
@@ -510,6 +527,8 @@ modules:
       handler: index.duplicateMergePlanAction
     - key: redactionFn
       handler: index.redactionCheckAction
+    - key: siblingFn
+      handler: index.siblingPatternsAction
 permissions:
   # 只建单、从不读单，write 就够了（以前还带 read，权限过宽）
   scopes:

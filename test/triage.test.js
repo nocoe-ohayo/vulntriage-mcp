@@ -181,7 +181,7 @@ test("remediation exists for every class", () => {
     assert.ok(r.cvss.baseScore > 0, component);
   }
 });
-test("local MCP server lists 26 tools and answers calls", () => {
+test("local MCP server lists 27 tools and answers calls", () => {
   const input = [
     { jsonrpc: "2.0", id: 1, method: "initialize" },
     { jsonrpc: "2.0", id: 2, method: "tools/list" },
@@ -193,7 +193,7 @@ test("local MCP server lists 26 tools and answers calls", () => {
   const res = spawnSync(process.execPath, ["src/mcp-local.js"], { input, encoding: "utf8", timeout: 10000 });
   assert.equal(res.status, 0, res.stderr);
   const replies = res.stdout.trim().split("\n").map(l => JSON.parse(l));
-  assert.equal(replies[1].result.tools.length, 26);
+  assert.equal(replies[1].result.tools.length, 27);
   assert.ok(replies[2].result.content[0].text.includes("9.8"));
   assert.equal(replies[3].result.isError, true);
 });

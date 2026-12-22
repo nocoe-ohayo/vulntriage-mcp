@@ -10,7 +10,7 @@ const EXPLOITABILITY = { theoretical: 0.3, poc: 0.6, functional: 0.85, weaponize
 export const MAX_BATCH = 100;
 // SARIF driver / MCP serverInfo 报的版本，跟 package.json 一起 bump，
 // test 里盯着两边对齐，别只改一边。
-export const VERSION = "3.21.0";
+export const VERSION = "3.22.0";
 const MAX_OUT = 50; // pairs/matches 最多回 50 条，100 条全同就是 4950 对，全塞回去 agent 上下文先爆了
 const MAX_TITLE = 255;      // Jira summary 上限就是 255
 const MAX_SUMMARY = 5000;   // description 里 summary 段的截断
@@ -3709,4 +3709,103 @@ export function redactionCheck(rawInput = {}) {
       "values are masked, never echoed. no findings is not proof " +
       "the report is clean, and a hit can be a harmless hash or " +
       "test value; a human still reads it before it goes out" };
+}
+
+// ---- 3.22: 同类洞扎堆 ----
+// 修完一个洞，verification 里总有一条"看看兄弟组件
+// 有没有同样的毛病"。这批里到底哪种毛病扎堆出现，
+// 以前靠感觉。查重找的是同一个洞报了几遍，这个找
+// 的是不同的洞、同一个根因形状：同组件类 + 同 top
+// CWE 的唯一洞成组，共享概念摆出来，组越大越狠越
+// 值得先去审计同类组件。没 CWE 候选的不硬凑组，
+// 数出来明说。组只是线索，不是"这些是同一个洞"，
+// 重复簇已经先折叠了，进组的是唯一洞。
+export function siblingPatterns(rawInput = {}) {
+  const input = asObject(rawInput);
+  let minGroupSize = 2;
+  if (hasField(input, "minGroupSize")) {
+    minGroupSize = parseCount(input.minGroupSize, "minGroupSize");
+    if (!Number.isInteger(minGroupSize) ||
+        minGroupSize < 2 || minGroupSize > 10)
+      throw new Error(`invalid minGroupSize: ${echo(input.minGroupSize)} ` +
+        "(expected integer 2-10)");
+  }
+  const batch = batchOf(input, "sibling-patterns");
+  const unique = uniqueQueue(batch);
+  const rawReports = Array.isArray(input.reports) ? input.reports : [];
+  const groups = new Map();
+  let noCwe = 0;
+  for (const q of unique) {
+    const top = q.cwe?.candidates?.[0];
+    if (!top) { noCwe++; continue; }
+    const key = `${q.componentClass}|${top.id}`;
+    if (!groups.has(key))
+      groups.set(key, { componentClass: q.componentClass,
+        cwe: { id: top.id, name: top.name }, members: [] });
+    const raw = rawReports[q.index] || {};
+    groups.get(key).members.push({
+      index: q.index, title: q.title, score: q.score,
+      severity: q.severity,
+      component: typeof raw.component === "string" && raw.component.trim()
+        ? truncate(raw.component.trim(), MAX_COMPONENT) : null,
+      duplicateIndices: q.duplicateIndices,
+      concepts: [...reportConcepts(raw)],
+    });
+  }
+  const patterns = [...groups.values()]
+    .filter(g => g.members.length >= minGroupSize)
+    .map(g => {
+      const members = g.members
+        .sort((a, b) => b.score - a.score || a.index - b.index);
+      const conceptCount = new Map();
+      for (const m of members)
+        for (const c of m.concepts)
+          conceptCount.set(c, (conceptCount.get(c) || 0) + 1);
+      const sharedConcepts = [...conceptCount.entries()]
+        .filter(([, n]) => n >= 2)
+        .map(([concept, count]) => ({ concept, count }))
+        .sort((a, b) => b.count - a.count ||
+          a.concept.localeCompare(b.concept));
+      const severity = Object.fromEntries(SEVERITIES.map(s =>
+        [s, members.filter(m => m.severity === s).length]));
+      return { componentClass: g.componentClass, cwe: g.cwe,
+        size: members.length,
+        distinctComponents: new Set(
+          members.map(m => m.component).filter(Boolean)).size,
+        maxScore: members[0].score,
+        avgScore: Math.round(members.reduce((a, m) => a + m.score, 0) /
+          members.length * 10) / 10,
+        severity, sharedConcepts,
+        members: members.map(({ concepts, ...rest }) => rest),
+        auditHint: `audit other ${g.componentClass} components for ` +
+          `${g.cwe.id}; first check: ` +
+          `${(REMEDIATION[g.componentClass] || REMEDIATION["app-logic"])[0]}` };
+    })
+    .sort((a, b) => b.maxScore - a.maxScore || b.size - a.size ||
+      a.componentClass.localeCompare(b.componentClass) ||
+      a.cwe.id.localeCompare(b.cwe.id));
+  const warnings = [];
+  if (noCwe)
+    warnings.push(`${noCwe} unique report(s) have no CWE candidate, ` +
+      "so they cannot join a pattern group; absence here is not " +
+      "absence of a pattern");
+  const hot = patterns.filter(p => p.severity.Critical > 0);
+  if (hot.length)
+    warnings.push(`${hot.length} pattern group(s) contain a Critical; ` +
+      "the siblings of a Critical are worth auditing before the " +
+      "next report arrives");
+  return { ...(hasField(input, "asOf")
+      ? { asOf: parseIsoDate(input.asOf, "asOf").day } : {}),
+    minGroupSize,
+    summary: { uniqueReports: unique.length, groups: patterns.length,
+      reportsInGroups: patterns.reduce((a, p) => a + p.size, 0),
+      largestGroup: patterns.length
+        ? Math.max(...patterns.map(p => p.size)) : 0,
+      noCweCandidate: noCwe },
+    patterns, warnings,
+    failed: batch.failed, dropped: batch.dropped, errors: batch.errors,
+    note: "groups are unique reports (duplicates already collapsed) " +
+      "sharing component class and top CWE candidate; same root-cause " +
+      "shape, not the same bug. audit hints are a starting point, " +
+      "not proof the siblings are vulnerable" };
 }
