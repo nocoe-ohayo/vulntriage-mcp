@@ -10,6 +10,7 @@ modules:
         - triage-batch
         - export-cvss
         - find-duplicates
+        - map-cwe
   action:
     - key: score-vuln
       name: Score Android vulnerability
@@ -41,6 +42,7 @@ modules:
         flags: { title: "Flags (exported,guarded,no-ui,ui,privesc,persistent)", type: string, required: false, description: "Comma flags: exported, guarded, no-ui, ui, privesc, persistent" }
         persistent: { title: Persistent effect, type: boolean, required: false, description: "Whether the effect persists across reboots" }
         affectedVersions: { title: Affected version count, type: number, required: false, description: "How many versions are affected" }
+        reportedAt: { title: Reported date (ISO), type: string, required: false, description: "ISO date the report arrived, e.g. 2026-12-23; returns SLA due date" }
     - key: classify-component
       name: Classify Android component
       function: classifyFn
@@ -146,6 +148,20 @@ modules:
         candidates: { title: Candidates JSON array as string, type: string, required: false, description: "JSON array of candidate reports as a string" }
         reports: { title: Reports JSON array as string (pair mode), type: string, required: false, description: "JSON array of reports as a string" }
         threshold: { title: Similarity threshold 0-1, type: number, required: false, description: "Similarity threshold between 0 and 1" }
+    - key: map-cwe
+      name: Map report to CWE and MASVS
+      function: cweFn
+      actionVerb: GET
+      description: >
+        Map a report to CWE candidates and OWASP MASVS controls from
+        component class, bilingual report keywords and flags. Each
+        candidate carries a rationale and confidence.
+      inputs:
+        title: { title: Title, type: string, required: true, description: "Title of the vulnerability report" }
+        summary: { title: Summary, type: string, required: false, description: "Short summary of the finding" }
+        component: { title: Component, type: string, required: false, description: "Android component name, e.g. com.example.InstallService" }
+        componentType: { title: Component type, type: string, required: false, description: "Component type: activity, service, receiver or provider" }
+        flags: { title: "Flags (exported,guarded,no-ui,ui,privesc,persistent)", type: string, required: false, description: "Comma flags: exported, guarded, no-ui, ui, privesc, persistent" }
   function:
     - key: scoreVulnFn
       handler: index.scoreVulnAction
@@ -161,6 +177,8 @@ modules:
       handler: index.exportCvssAction
     - key: duplicatesFn
       handler: index.findDuplicatesAction
+    - key: cweFn
+      handler: index.mapCweAction
 permissions:
   # 只建单、从不读单，write 就够了（以前还带 read，权限过宽）
   scopes:

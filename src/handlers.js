@@ -1,7 +1,7 @@
 // Forge handler 的纯逻辑层，不 import @forge/api。
 // index.js 只负责把真正的 Jira 调用塞进来，这样 test 里能直接
 // mock 掉建单那一步，不用装 Forge 运行时也能测 handler。
-import { scoreVuln, classifyComponent, suggestRemediation, generateJiraIssue, triageBatch, exportCvss, findDuplicates } from "./lib/triage.js";
+import { scoreVuln, classifyComponent, suggestRemediation, generateJiraIssue, triageBatch, exportCvss, findDuplicates, mapCwe } from "./lib/triage.js";
 
 // 所有 action 统一兜底：以前只有 export-cvss 有 catch，其余抛错
 // 原样砸到 agent 脸上，错误信息还没法看。现在统一 { error }。
@@ -47,6 +47,9 @@ export const triageBatchAction = guard(async (payload) => {
     throw new Error("missing required field: reports");
   parseJsonField(p, "reports", "array");
   return triageBatch(p);
+});
+export const mapCweAction = guard(async (payload) => {
+  const p = asPayload(payload); need(p, "title"); return mapCwe(p);
 });
 export const exportCvssAction = guard(async (payload) => exportCvss(asPayload(payload)));
 export const findDuplicatesAction = guard(async (payload) => {

@@ -9,6 +9,7 @@ export const suggestRemediationAction = handlers.suggestRemediationAction;
 export const triageBatchAction = handlers.triageBatchAction;
 export const exportCvssAction = handlers.exportCvssAction;
 export const findDuplicatesAction = handlers.findDuplicatesAction;
+export const mapCweAction = handlers.mapCweAction;
 
 export async function generateJiraIssueAction(payload) {
   return handlers.generateJiraIssueAction(payload, (body) =>

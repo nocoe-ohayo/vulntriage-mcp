@@ -18,7 +18,7 @@ bro it's the same bug. three tickets. and people still argue severity. nobody wr
 
 i do android security stuff. finding bug is ok. triage is the annoying part. so i built this for Codegeist 2026. Apps for Software Teams. also going for Atlassian MCP bonus.
 
-7 MCP tools. Rovo agent call them inside Jira. score report. check duplicate. do CVSS. draft jira issue.
+8 MCP tools. Rovo agent call them inside Jira. score report. check duplicate. do CVSS. draft jira issue.
 
 scoring is rules. i wrote them. not LLM. same report, same score, every time. and it tells you why. which factor push score up, which push down. you disagree? fine. at least you see why.
 
@@ -45,17 +45,18 @@ queue: #1 96 > #2 78 > #4 50 > #0 35 > #3 35  (Critical 1, High 1, Medium 1, Low
 
 ## tools
 
-Forge `rovo:mcp` module. 7 tools.
+Forge `rovo:mcp` module. 8 tools.
 
 | Tool | what it do |
 |---|---|
-| `score-vuln` | 0–100 score. severity capped at impact tier. SLA days. bounty band (rough). per-factor rationale. consistency warnings. CVSS 3.1 + 4.0 inside |
+| `score-vuln` | 0–100 score. severity capped at impact tier. SLA days, due date if `reportedAt` given. CWE candidates inside. bounty band (rough). per-factor rationale. consistency warnings. CVSS 3.1 + 4.0 inside |
 | `classify-component` | component -> attack surface class. provider, deeplink/WebView, installer/OTA, TEE, native, that kind |
 | `suggest-remediation` | fix steps for that class. plus verification checklist |
 | `generate-jira-issue` | Jira Bug draft, ready to file. only creates if `create=true` + project key. explicit |
-| `triage-batch` | batch of reports in. ranked queue out. likely duplicates flagged |
+| `triage-batch` | batch of reports in. ranked queue out. duplicates flagged and clustered, representative picked, unique count given |
 | `export-cvss` | CVSS 3.1 or 4.0. derive metrics from triage fields, with rationale. override any metric. or give it a vector, it scores it. version auto-detect |
 | `find-duplicates` | duplicate check. token similarity + bilingual zh/en concept similarity. shows shared terms/concepts. no embeddings |
+| `map-cwe` | CWE candidates + OWASP MASVS controls from component class and report keywords. rationale + confidence each. candidates, not verdict |
 
 score looks at: impact, exploitability, exported without permission, user interaction, privilege escalation, persistence, version spread.
 
@@ -101,13 +102,13 @@ but honest: set is synthetic. i authored it. regression benchmark. not held-out 
 no Atlassian account need. Node.js ≥ 20.
 
 ```bash
-npm test            # 77 unit tests. CVSS vectors, handlers, MCP smoke, dedupe eval
+npm test            # 88 unit tests. CVSS vectors, handlers, MCP smoke, dedupe eval
 npm run demo        # 5 example reports, messy on purpose. score, dup check, queue, jira draft head
 npm run mcp:local   # stdio MCP server. point MCP client at it
 npm run eval:dedupe # precision/recall on 40 labelled pairs
 ```
 
-name thing: Forge/Rovo tools use hyphens. `score-vuln`. that's Forge action-key style. local MCP use underscores. `score_vuln`. normal MCP convention. same 7 tools. same functions. spelling different only.
+name thing: Forge/Rovo tools use hyphens. `score-vuln`. that's Forge action-key style. local MCP use underscores. `score_vuln`. normal MCP convention. same 8 tools. same functions. spelling different only.
 
 ## Claude / Cursor, local MCP
 
@@ -154,7 +155,7 @@ then Jira: Ask Rovo → Create agent → Add tools → Connected apps → VulnTr
 
 ask same thing: *"Score this report: exported ContactsProvider, no permission guard, high impact, functional exploit."*
 
-version: `package.json` is 3.2.1 now. local MCP server reports same. tracks deployed Forge version, 7-tool build. Forge assigns own deployment version every `forge deploy`. console may show newer number after redeploy, until package.json bump. `manifest.yml` tool surface is source of truth.
+version: `package.json` is 3.3.0 now, local build with `map-cwe`. deployed Forge version is still 3.2.1, 7-tool build, until next `forge deploy`. Forge assigns own deployment version every `forge deploy`. console may show newer number after redeploy, until package.json bump. `manifest.yml` tool surface is source of truth.
 
 ## limits, say it straight
 

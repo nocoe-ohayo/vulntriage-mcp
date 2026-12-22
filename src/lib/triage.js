@@ -674,6 +674,18 @@ export function scoreVuln(rawInput = {}) {
     warnings.push("permissionGuard=true but privilegesRequired=None");
   const sev = score >= 85 ? "Critical" : score >= 65 ? "High" : score >= 40 ? "Medium" : score >= 20 ? "Low" : "Informational";
   const slaDays = { Critical: 7, High: 30, Medium: 90, Low: 180, Informational: 365 }[sev];
+  // 给了 reportedAt 就把到期日算出来，省得 triage 的人自己数日子。
+  // 只认 ISO 日期/时间，别的格式直接报错，不猜时区不猜月日顺序。
+  let sla = null;
+  if (input.reportedAt !== undefined && input.reportedAt !== null && input.reportedAt !== "") {
+    const raw = String(input.reportedAt).trim();
+    if (!/^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2})?(\.\d+)?(Z|[+-]\d{2}:?\d{2})?)?$/.test(raw))
+      throw new Error(`invalid reportedAt: ${echo(raw)} (expected ISO date, e.g. 2026-12-23)`);
+    const t = Date.parse(raw.length === 10 ? raw + "T00:00:00Z" : raw.replace(" ", "T"));
+    if (!Number.isFinite(t)) throw new Error(`invalid reportedAt: ${echo(raw)}`);
+    sla = { reportedAt: raw.slice(0, 10),
+      dueDate: new Date(t + slaDays * 86400000).toISOString().slice(0, 10) };
+  }
   const bountyBandUSD = { Critical: "3800-12000", High: "450-3800", Medium: "90-450", Low: "7-30", Informational: "0" }[sev]; // 只是量级参考，各厂商表差很多
   // 3.1 跟 4.0 并排给，省得调用方再调一次。两个槽位版本写死：
   // cvss 永远 3.1、cvss40 永远 4.0。以前 cvss 直接吃 input，带
@@ -695,9 +707,99 @@ export function scoreVuln(rawInput = {}) {
   const ui = String(input.userInteraction || "").trim().toUpperCase();
   if (ui === "P" || ui === "A") for31.userInteraction = "R";
   if (ui === "R") for40.userInteraction = "P";
-  return { score, severity: sev, slaDays, bountyBandUSD, reasons, warnings,
+  return { score, severity: sev, slaDays, ...(sla ? { sla } : {}),
+    bountyBandUSD, reasons, warnings,
     componentClass: classifyComponent(input).class,
+    cwe: mapCwe(input),
     cvss: exportCvss(for31), cvss40: exportCvss(for40) };
+}
+
+// CWE + MASVS 映射。triage 时总要填这两栏，以前靠人现查。
+// 规则还是确定性的：组件类 + 双语概念 + flags 命中才给，
+// 每条带 why 和 confidence，宁可少给也不乱贴。候选不是定论，
+// 报告里没写的根因它猜不出来，note 里写明了。
+export function mapCwe(rawInput = {}) {
+  const input = expandFlags(rawInput);
+  const cls = classifyComponent(input).class;
+  const concepts = reportConcepts(input);
+  const has = (...ids) => ids.some(id => concepts.has(id));
+  const exported = parseBool(input.exported, "exported");
+  const guarded = parseBool(input.permissionGuard, "permissionGuard");
+  const privEsc = parseBool(input.privilegeEscalation, "privilegeEscalation");
+  const text = [input.title, input.summary].map(x => truncate(x, MAX_SUMMARY)).join(" ").toLowerCase();
+  const out = [];
+  const add = (id, name, why, confidence, masvs) => {
+    if (!out.some(x => x.id === id)) out.push({ id, name, why, confidence, masvs });
+  };
+  if (exported && !guarded)
+    add("CWE-926", "Improper Export of Android Application Components",
+      "exported component without a permission guard", "high", "MASVS-PLATFORM-1");
+  if (has("sql-injection") || (cls === "content-provider" && has("query")))
+    add("CWE-89", "Improper Neutralization of Special Elements used in an SQL Command",
+      "SQL/query handling in the report", has("sql-injection") ? "high" : "medium", "MASVS-CODE-2");
+  if (has("path-traversal", "archive-extraction") || cls === "archive-extraction")
+    add("CWE-22", "Improper Limitation of a Pathname to a Restricted Directory",
+      "archive extraction / path traversal surface", "high", "MASVS-CODE-2");
+  if (has("deeplink") || cls === "activity-deeplink")
+    add("CWE-939", "Improper Authorization in Handler for Custom URL Scheme",
+      "deeplink handler takes external input", "medium", "MASVS-PLATFORM-1");
+  if (has("javascript-bridge"))
+    add("CWE-749", "Exposed Dangerous Method or Function",
+      "JavaScript bridge exposed to web content", "high", "MASVS-PLATFORM-2");
+  if (has("xss"))
+    add("CWE-79", "Improper Neutralization of Input During Web Page Generation",
+      "cross-site scripting in the report", "high", "MASVS-PLATFORM-2");
+  if (cls === "installer-ota" || has("silent-install"))
+    add("CWE-494", "Download of Code Without Integrity Check",
+      "install/update path without verified integrity", "medium", "MASVS-CODE-1");
+  if (has("signature") && /no|without|missing|skip|没|未|不/.test(text))
+    add("CWE-347", "Improper Verification of Cryptographic Signature",
+      "signature verification missing or skipped", "medium", "MASVS-CRYPTO-1");
+  if (has("tls"))
+    add("CWE-295", "Improper Certificate Validation",
+      "TLS/certificate validation in the report", "high", "MASVS-NETWORK-2");
+  if (has("plaintext-storage"))
+    add("CWE-312", "Cleartext Storage of Sensitive Information",
+      "sensitive data stored in plaintext", "high", "MASVS-STORAGE-1");
+  if (has("log") && has("token", "password"))
+    add("CWE-532", "Insertion of Sensitive Information into Log File",
+      "token/password reaching the log", "high", "MASVS-STORAGE-2");
+  if (/\b(md5|sha-?1|des|ecb|rc4)\b|弱加密|弱算法/.test(text))
+    add("CWE-327", "Use of a Broken or Risky Cryptographic Algorithm",
+      "weak algorithm named in the report", "high", "MASVS-CRYPTO-1");
+  if (has("pending-intent", "intent", "broadcast"))
+    add("CWE-927", "Use of Implicit Intent for Sensitive Communication",
+      "implicit intent / broadcast carrying sensitive actions", "medium", "MASVS-PLATFORM-1");
+  if (has("buffer-overflow"))
+    add("CWE-787", "Out-of-bounds Write", "buffer overflow in native code", "high", "MASVS-CODE-3");
+  if (has("use-after-free"))
+    add("CWE-416", "Use After Free", "use-after-free in native code", "high", "MASVS-CODE-3");
+  if (has("deserialization"))
+    add("CWE-502", "Deserialization of Untrusted Data",
+      "untrusted data being deserialized", "high", "MASVS-CODE-2");
+  if (has("race-condition"))
+    add("CWE-362", "Concurrent Execution using Shared Resource with Improper Synchronization",
+      "race condition in the report", "high", "MASVS-CODE-3");
+  if (has("redirect"))
+    add("CWE-601", "URL Redirection to Untrusted Site",
+      "open redirect in the report", "medium", "MASVS-PLATFORM-1");
+  if (has("authentication", "biometric") && has("bypass"))
+    add("CWE-287", "Improper Authentication",
+      "authentication/biometric bypass", "high", "MASVS-AUTH-1");
+  if (privEsc)
+    add("CWE-269", "Improper Privilege Management",
+      "privilege escalation flagged on the report", "medium", "MASVS-PLATFORM-1");
+  if (cls === "content-provider" && !out.length)
+    add("CWE-200", "Exposure of Sensitive Information to an Unauthorized Actor",
+      "content provider data exposure surface", "medium", "MASVS-PLATFORM-1");
+  if ((cls === "permission" || has("unauthenticated")) && !out.length)
+    add("CWE-862", "Missing Authorization",
+      "action reachable without authorization", "medium", "MASVS-AUTH-1");
+  const rank = { high: 0, medium: 1 };
+  out.sort((a, b) => rank[a.confidence] - rank[b.confidence] || a.id.localeCompare(b.id));
+  return { componentClass: cls, candidates: out.slice(0, 6),
+    masvs: [...new Set(out.map(x => x.masvs))],
+    note: "candidates from component class + report keywords, not a root-cause verdict" };
 }
 
 const REMEDIATION = {
@@ -757,6 +859,10 @@ export function generateJiraIssue(rawInput = {}) {
     `CVSS ${s.cvss.version}: ${s.cvss.baseScore.toFixed(1)} ${s.cvss.baseSeverity} (${s.cvss.vector})`,
     `CVSS ${s.cvss40.version} (${s.cvss40.nomenclature}): ${s.cvss40.baseScore.toFixed(1)} ${s.cvss40.baseSeverity} (${s.cvss40.vector})`,
     `Component class: ${s.componentClass}`,
+    ...(s.sla ? [`SLA due: ${s.sla.dueDate} (reported ${s.sla.reportedAt}, ${s.slaDays} days)`] : []),
+    ...(s.cwe.candidates.length
+      ? [`CWE candidates: ${s.cwe.candidates.map(c => `${c.id} (${c.confidence})`).join(", ")}`,
+         `MASVS: ${s.cwe.masvs.join(", ")}`] : []),
     "", "## Summary", safeSummary,
     "", "## Scoring rationale", ...s.reasons.map(x => `- ${x}`),
     ...(s.warnings.length ? ["", "## Consistency warnings", ...s.warnings.map(x => `- ${x}`)] : []),
@@ -766,7 +872,8 @@ export function generateJiraIssue(rawInput = {}) {
   ].join("\n");
   return { summary: title, description, priority: { Critical: "Highest", High: "High", Medium: "Medium", Low: "Low", Informational: "Lowest" }[s.severity],
     labels: ["android-security", s.componentClass, s.severity.toLowerCase(),
-      `cvss-${s.cvss.baseScore.toFixed(1)}`, `cvss4-${s.cvss40.baseScore.toFixed(1)}`],
+      `cvss-${s.cvss.baseScore.toFixed(1)}`, `cvss4-${s.cvss40.baseScore.toFixed(1)}`,
+      ...s.cwe.candidates.slice(0, 3).map(c => c.id.toLowerCase())],
     issuetype, score: s };
 }
 
@@ -1001,6 +1108,33 @@ function parseThreshold(raw) {
   return Math.min(1, Math.max(0, n));
 }
 
+// 重复对聚成簇：A~B、B~C 时其实是同一个洞开了三张单，
+// 只列 pairs 看不出来。union-find 连通分量就是簇，
+// 代表取分最高的那个（没分就取第一个），关单时留它。
+function clusterPairs(pairs, scoreOf = () => -1) {
+  const parent = new Map();
+  const find = (x) => {
+    if (!parent.has(x)) parent.set(x, x);
+    while (parent.get(x) !== x) { parent.set(x, parent.get(parent.get(x))); x = parent.get(x); }
+    return x;
+  };
+  for (const p of pairs) parent.set(find(p.a.index), find(p.b.index));
+  const groups = new Map();
+  for (const x of parent.keys()) {
+    const root = find(x);
+    if (!groups.has(root)) groups.set(root, []);
+    groups.get(root).push(x);
+  }
+  return [...groups.values()]
+    .filter(m => m.length >= 2)
+    .map(members => {
+      members.sort((a, b) => a - b);
+      const representative = [...members].sort((a, b) => scoreOf(b) - scoreOf(a) || a - b)[0];
+      return { representative, members, size: members.length };
+    })
+    .sort((a, b) => b.size - a.size || a.representative - b.representative);
+}
+
 // 给 report 就跟 candidates 比；不给就整批两两比。
 // threshold 默认 0.25，再低误报就多了。
 export function findDuplicates(rawInput = {}) {
@@ -1051,6 +1185,7 @@ export function findDuplicates(rawInput = {}) {
   pairs.sort((x, y) => y.similarity - x.similarity);
   return { threshold, checked: items.length, dropped,
     totalPairs: pairs.length, truncated: pairs.length > MAX_OUT,
+    clusters: clusterPairs(pairs),
     pairs: pairs.slice(0, MAX_OUT) };
 }
 
@@ -1076,8 +1211,21 @@ export function triageBatch(rawInput = {}) {
     .map(pair => ({ ...pair,
       a: { ...pair.a, index: items[pair.a.index].index },
       b: { ...pair.b, index: items[pair.b.index].index } }));
-  return { count: scored.length, dropped, failed: errors.length, errors, queue: scored,
+  // 簇代表取分最高的，uniqueCount 是去重后真正要开的单数
+  const scoreByIndex = new Map(scored.map(x => [x.index, x.score]));
+  // 用 findDuplicates 内部全量 pairs 算的簇（duplicates 截到 50 对，
+  // 拿它聚类会漏），这里只把下标映射回原 index、代表换成分最高的
+  const clusters = dup.clusters.map(c => {
+    const members = c.members.map(i => items[i].index).sort((a, b) => a - b);
+    const representative = [...members]
+      .sort((a, b) => (scoreByIndex.get(b) ?? -1) - (scoreByIndex.get(a) ?? -1) || a - b)[0];
+    return { representative, members, size: members.length };
+  });
+  const uniqueCount = scored.length -
+    clusters.reduce((acc, c) => acc + c.members.filter(i => scoreByIndex.has(i)).length - 1, 0);
+  return { count: scored.length, uniqueCount, dropped, failed: errors.length, errors, queue: scored,
     summary: scored.reduce((acc, x) => (acc[x.severity] = (acc[x.severity] || 0) + 1, acc), {}),
     // 队列里顺手标一下重复，免得同一个洞开两张单（最多 50 对，多的计数）
-    duplicates, totalDuplicates: dup.totalPairs, duplicatesTruncated: dup.truncated };
+    duplicates, totalDuplicates: dup.totalPairs, duplicatesTruncated: dup.truncated,
+    clusters };
 }

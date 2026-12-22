@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // 本地 stdio 版 MCP，没有 Atlassian 站点也能试。
-// 工具列表跟 manifest 里那 7 个保持一致，加工具记得两边都加。
-import { scoreVuln, classifyComponent, suggestRemediation, generateJiraIssue, triageBatch, exportCvss, findDuplicates } from "./lib/triage.js";
+// 工具列表跟 manifest 里那 8 个保持一致，加工具记得两边都加。
+import { scoreVuln, classifyComponent, suggestRemediation, generateJiraIssue, triageBatch, exportCvss, findDuplicates, mapCwe } from "./lib/triage.js";
 
 // inputSchema 以前是空 object，客户端根本不知道该传什么。
 // 字段跟 manifest 的 inputs 对齐，枚举写进 schema 让客户端先拦一层。
@@ -19,6 +19,7 @@ const reportProps = {
   requiresUserInteraction: bool("Exploit needs user interaction"),
   privilegeEscalation: bool("Leads to privilege escalation"),
   persistent: bool("Effect persists"),
+  reportedAt: str("ISO date reported, e.g. 2026-12-23 (score returns SLA due date)"),
   affectedVersions: { type: "number", description: "Affected version count" },
 };
 const schema = (properties, required = []) =>
@@ -52,6 +53,8 @@ const TOOLS = {
       subsequentConfidentiality: { type: "string", enum: ["none", "low", "high"], description: "CVSS 4.0 SC" },
       subsequentIntegrity: { type: "string", enum: ["none", "low", "high"], description: "CVSS 4.0 SI" },
       subsequentAvailability: { type: "string", enum: ["none", "low", "high"], description: "CVSS 4.0 SA" } }) },
+  map_cwe: { fn: mapCwe, required: ["title"], description: "Map a report to CWE candidates + MASVS controls with rationale",
+    inputSchema: schema(reportProps, ["title"]) },
   find_duplicates: { fn: findDuplicates, description: "Find duplicate reports by explainable token + bilingual (zh/en) concept similarity",
     inputSchema: schema({
       report: { anyOf: [{ type: "object", properties: reportProps },
@@ -96,7 +99,7 @@ function handleLine(line) {
   const reply = (result) => send({ jsonrpc: "2.0", id: msg.id ?? null, result });
   const replyError = (code, message) =>
     send({ jsonrpc: "2.0", id: msg.id ?? null, error: { code, message } });
-  if (msg.method === "initialize") return reply({ protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "vulntriage-mcp", version: "3.2.1" } });
+  if (msg.method === "initialize") return reply({ protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "vulntriage-mcp", version: "3.3.0" } });
   if (msg.method === "ping") return reply({});
   if (msg.method === "tools/list") return reply({ tools: Object.entries(TOOLS).map(([name, t]) =>
     ({ name, description: t.description, inputSchema: t.inputSchema })) });
