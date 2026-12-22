@@ -99,7 +99,7 @@ but honest: set is synthetic. i authored it. regression benchmark. not held-out 
 no Atlassian account need. Node.js ≥ 20.
 
 ```bash
-npm test            # 75 unit tests. CVSS vectors, handlers, MCP smoke, dedupe eval
+npm test            # 77 unit tests. CVSS vectors, handlers, MCP smoke, dedupe eval
 npm run demo        # 5 example reports, messy on purpose. score, dup check, queue, jira draft head
 npm run mcp:local   # stdio MCP server. point MCP client at it
 npm run eval:dedupe # precision/recall on 40 labelled pairs
@@ -128,7 +128,7 @@ Cursor: `.cursor/mcp.json` in project. or `~/.cursor/mcp.json` global.
 
 Claude Code: `claude mcp add vulntriage -- node /absolute/path/to/vulntriage-mcp/src/mcp-local.js`
 
-local server cannot create Jira issue. draft only. always. `create: true` not even in local schema. ignored. create need Forge/Rovo version. there `create=true` + project key, files via `api.asUser()`.
+local server cannot create Jira issue. draft only. always. `create: true` not even in local schema. ignored. create need Forge/Rovo version. there `create=true` + project key, files via `api.asUser()`. project has no Bug type, or priority not on the create screen? it retries once as Task, no priority, and says `fallback: "task-no-priority"` in the result. can also pass `issuetype` directly.
 
 then ask it: *"Score this report: exported ContactsProvider, no permission guard, high impact, functional exploit"*
 
@@ -152,7 +152,7 @@ then Jira: Ask Rovo → Create agent → Add tools → Connected apps → VulnTr
 
 ask same thing: *"Score this report: exported ContactsProvider, no permission guard, high impact, functional exploit."*
 
-version: `package.json` is 3.2.0 now. local MCP server reports same. tracks deployed Forge version, 7-tool build. Forge assigns own deployment version every `forge deploy`. console may show newer number after redeploy, until package.json bump. `manifest.yml` tool surface is source of truth.
+version: `package.json` is 3.2.1 now. local MCP server reports same. tracks deployed Forge version, 7-tool build. Forge assigns own deployment version every `forge deploy`. console may show newer number after redeploy, until package.json bump. `manifest.yml` tool surface is source of truth.
 
 ## limits, say it straight
 

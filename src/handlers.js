@@ -121,20 +121,46 @@ export const generateJiraIssueAction = guard(async (payload, createIssue) => {
     issuetype: { name: draft.issuetype }, labels: draft.labels,
     priority: { name: draft.priority },
     description: descriptionToAdf(draft.description) } };
-  let res;
-  try { res = await createIssue(body); }
+  // 以前只回 status，Jira 到底为啥拒（没 Bug 类型/没权限/字段不对）
+  // 全靠猜。把 errorMessages/errors 摘出来。
+  const detailOf = (data) => [
+    ...(Array.isArray(data.errorMessages) ? data.errorMessages : []),
+    ...Object.entries(data.errors || {}).map(([k, v]) => `${k}: ${v}`),
+    ...(data.message ? [data.message] : []),
+  ].join("; ");
+  const attempt = async (b) => {
+    const res = await createIssue(b);
+    const data = await res.json().catch(() => ({}));
+    return { res, data, detail: detailOf(data) };
+  };
+  let first;
+  try { first = await attempt(body); }
   catch (e) { return { created: false, issueKey: null, draft, error: String(e?.message || e) }; }
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    // 以前只回 status，Jira 到底为啥拒（没 Bug 类型/没权限/字段不对）
-    // 全靠猜。把 errorMessages/errors 摘出来。
-    const detail = [
-      ...(Array.isArray(data.errorMessages) ? data.errorMessages : []),
-      ...Object.entries(data.errors || {}).map(([k, v]) => `${k}: ${v}`),
-      ...(data.message ? [data.message] : []),
-    ].join("; ");
-    return { created: false, issueKey: null, status: res.status, draft,
-      error: `Jira create failed (${res.status})${detail ? ": " + detail : ""}` };
+  if (first.res.ok)
+    return { created: true, issueKey: first.data.key || null, status: first.res.status, draft };
+  // 新项目常常没 Bug 类型、或者 priority 字段没挂到建单屏上，
+  // 第一次就 400。错误明确提到 issuetype/priority 时降级重试一次：
+  // 类型换 Task（哪个项目都有）、去掉 priority。权限之类的错不重试，
+  // 重了也白重。回包注明 fallback，别装作按原样建的。
+  if (!/issuetype|issue type|priority/i.test(first.detail))
+    return { created: false, issueKey: null, status: first.res.status, draft,
+      error: `Jira create failed (${first.res.status})${first.detail ? ": " + first.detail : ""}` };
+  const retryBody = { fields: { ...body.fields, issuetype: { name: "Task" } } };
+  delete retryBody.fields.priority;
+  let second;
+  try { second = await attempt(retryBody); }
+  catch (e) {
+    return { created: false, issueKey: null, status: first.res.status, draft,
+      fallback: "task-no-priority",
+      error: `Jira create failed (${first.res.status}): ${first.detail}; ` +
+        `fallback Task without priority also failed: ${String(e?.message || e)}` };
   }
-  return { created: true, issueKey: data.key || null, status: res.status, draft };
+  if (second.res.ok)
+    return { created: true, issueKey: second.data.key || null, status: second.res.status,
+      draft, fallback: "task-no-priority" };
+  return { created: false, issueKey: null, status: second.res.status, draft,
+    fallback: "task-no-priority",
+    error: `Jira create failed (${first.res.status}): ${first.detail}; ` +
+      `fallback Task without priority also failed (${second.res.status})` +
+      `${second.detail ? ": " + second.detail : ""}` };
 });

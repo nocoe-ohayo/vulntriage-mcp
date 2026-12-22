@@ -118,6 +118,48 @@ test("handler: jira create failure surfaces status, tolerates non-JSON body", as
   assert.ok(r.draft.summary); // 草稿还在，能手动贴
 });
 
+test("handler: no Bug type in project falls back to Task without priority", async () => {
+  const bodies = [];
+  const createIssue = async (body) => {
+    bodies.push(body);
+    if (bodies.length === 1)
+      return { ok: false, status: 400, json: async () => ({
+        errors: { issuetype: "issue type not found" } }) };
+    return { ok: true, status: 201, json: async () => ({ key: "SEC-43" }) };
+  };
+  const r = await generateJiraIssueAction(
+    { ...silentInstall, projectKey: "SEC", create: true }, createIssue);
+  assert.equal(r.created, true);
+  assert.equal(r.issueKey, "SEC-43");
+  assert.equal(r.fallback, "task-no-priority");
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies[0].fields.issuetype.name, "Bug");
+  assert.ok(bodies[0].fields.priority);
+  assert.equal(bodies[1].fields.issuetype.name, "Task");
+  assert.ok(!("priority" in bodies[1].fields));
+  assert.equal(bodies[1].fields.summary, bodies[0].fields.summary);
+});
+
+test("handler: fallback also failing surfaces both errors, no third try", async () => {
+  let calls = 0;
+  const createIssue = async () => {
+    calls++;
+    return calls === 1
+      ? { ok: false, status: 400, json: async () => ({
+          errors: { priority: "Field 'priority' cannot be set" } }) }
+      : { ok: false, status: 400, json: async () => ({
+          errorMessages: ["Task type missing too"] }) };
+  };
+  const r = await generateJiraIssueAction(
+    { ...silentInstall, projectKey: "SEC", create: true }, createIssue);
+  assert.equal(r.created, false);
+  assert.equal(r.issueKey, null);
+  assert.equal(calls, 2);
+  assert.match(r.error, /priority.*cannot be set/);
+  assert.match(r.error, /Task type missing too/);
+  assert.ok(r.draft.summary);
+});
+
 // manifest 改名/漏字段以前是静默断裂，拿测试盯着
 test("manifest: handlers exist and scoring inputs are complete", () => {
   const manifest = readFileSync(new URL("../manifest.yml", import.meta.url), "utf8");
@@ -139,6 +181,10 @@ test("manifest: handlers exist and scoring inputs are complete", () => {
     for (const field of ["exploitability", "flags", "summary", "componentType"])
       assert.ok(block.includes(`${field}:`), `${key} missing input ${field}`);
   }
+  // generate-jira-issue 第 10 个 input 是 issuetype，Rovo 能直接
+  // 指定 Task，不用等建单失败再降级
+  const jiraBlock = blocks.find(b => b.startsWith("generate-jira-issue\n"));
+  assert.ok(jiraBlock.includes("issuetype:"), "generate-jira-issue missing issuetype");
   // 每个 input 都得有 description，少了 Studio 也会把工具吞掉
   assert.ok(!manifest.includes("actionType:"), "legacy actionType still in manifest");
 });

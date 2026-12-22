@@ -105,6 +105,7 @@ modules:
         flags: { title: "Flags (exported,guarded,no-ui,ui,privesc,persistent)", type: string, required: false, description: "Comma flags: exported, guarded, no-ui, ui, privesc, persistent" }
         projectKey: { title: Jira project key, type: string, required: false, description: "Jira project key, e.g. SEC" }
         create: { title: Create issue now, type: boolean, required: false, description: "Create the Jira issue now instead of only drafting it" }
+        issuetype: { title: Jira issue type, type: string, required: false, description: "Jira issue type name, default Bug; use Task if the project has no Bug type" }
     - key: triage-batch
       name: Triage report batch
       function: batchFn

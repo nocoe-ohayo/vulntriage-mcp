@@ -142,7 +142,7 @@ test("round2: local MCP schemas, unknown method, prototype tool", () => {
   assert.equal(res.status, 0, res.stderr);
   const replies = res.stdout.trim().split("\n").map(l => JSON.parse(l));
   assert.equal(replies.length, 5); // notification gets no reply
-  assert.equal(replies[0].result.serverInfo.version, "3.2.0");
+  assert.equal(replies[0].result.serverInfo.version, "3.2.1");
   const tools = replies[1].result.tools;
   assert.ok(tools.every(t => Object.keys(t.inputSchema.properties || {}).length > 0));
   assert.deepEqual(tools.find(t => t.name === "score_vuln").inputSchema.properties.impact.enum,
