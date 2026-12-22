@@ -12,6 +12,7 @@ modules:
         - find-duplicates
         - map-cwe
         - compare-batches
+        - import-sarif
   action:
     - key: score-vuln
       name: Score Android vulnerability
@@ -180,6 +181,21 @@ modules:
         asOfBefore: { title: As-of date for before (ISO), type: string, required: false, description: "ISO date for the before batch, overrides asOf; lets SLA ageing show" }
         asOfAfter: { title: As-of date for after (ISO), type: string, required: false, description: "ISO date for the after batch, overrides asOf" }
         threshold: { title: Match similarity threshold 0-1, type: number, required: false, description: "Similarity needed to call two reports the same bug, default 0.4" }
+    - key: import-sarif
+      name: Import SARIF scanner results
+      function: sarifFn
+      actionVerb: GET
+      description: >
+        Import a SARIF 2.1.0 log (CodeQL, semgrep, apkhawk, any scanner):
+        results become reports and come back as a ranked queue with
+        rule id, file:line and scanner-tagged CWE on each item.
+        Suppressed, absent and pass results are skipped and counted.
+        Impact comes from security-severity or SARIF level;
+        exploitability is not in SARIF and stays unset.
+      inputs:
+        sarif: { title: SARIF log JSON object as string, type: string, required: true, description: "SARIF 2.1.0 log as a JSON string" }
+        asOf: { title: As-of date (ISO, for SLA status), type: string, required: false, description: "ISO date to judge SLA overdue/due-soon against, e.g. 2026-12-23" }
+        includeSuppressed: { title: Include suppressed results, type: boolean, required: false, description: "Also import results a human already suppressed (default skip)" }
   function:
     - key: scoreVulnFn
       handler: index.scoreVulnAction
@@ -199,6 +215,8 @@ modules:
       handler: index.mapCweAction
     - key: compareFn
       handler: index.compareBatchesAction
+    - key: sarifFn
+      handler: index.importSarifAction
 permissions:
   # 只建单、从不读单，write 就够了（以前还带 read，权限过宽）
   scopes:

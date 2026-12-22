@@ -167,7 +167,7 @@ test("manifest: handlers exist and scoring inputs are complete", () => {
   for (const name of ["scoreVulnAction", "classifyComponentAction",
     "suggestRemediationAction", "generateJiraIssueAction", "triageBatchAction",
     "exportCvssAction", "findDuplicatesAction", "mapCweAction",
-    "compareBatchesAction"]) {
+    "compareBatchesAction", "importSarifAction"]) {
     assert.ok(manifest.includes(`index.${name}`), `manifest missing ${name}`);
     assert.ok(index.includes(name), `index.js missing ${name}`);
   }

@@ -3,12 +3,12 @@
 // 一份 reports.json 进来，队列出去。json 给脚本，md 贴周报，
 // csv 扔表格。零依赖，node 直接跑。
 import { readFileSync } from "node:fs";
-import { scoreVuln, triageBatch, compareBatches } from "./lib/triage.js";
+import { scoreVuln, triageBatch, compareBatches, importSarif } from "./lib/triage.js";
 
 const HELP = `vulntriage — score and rank Android vuln reports, locally
 
 usage:
-  vulntriage batch <reports.json|reports.jsonl|-> [--as-of YYYY-MM-DD] [--format json|md|csv]
+  vulntriage batch <reports.json|reports.jsonl|results.sarif|-> [--as-of YYYY-MM-DD] [--format json|md|csv]
   vulntriage batch --example [--as-of YYYY-MM-DD] [--format json|md|csv]
   vulntriage batch <after.json> --compare <before.json> [--format json|md|csv]
              [--as-of-before YYYY-MM-DD] [--as-of-after YYYY-MM-DD] [--threshold 0.4]
@@ -23,6 +23,11 @@ fails itself, the rest of the queue still comes out.
 score+SLA changes, matched after duplicate clustering, so a bug
 filed three times last week and once now is not "two fixed".
 gone only means not in the newer batch, not proof of a fix.
+SARIF 2.1.0 logs (CodeQL / semgrep / apkhawk) import directly:
+results become reports, suppressed/absent/pass are skipped and
+counted (--include-suppressed keeps suppressed ones). --compare
+takes SARIF on either side too, so last week's scan vs this
+week's scan diffs by fingerprint id where the scanner gave one.
 - reads stdin. exit 0 ok, 1 bad input, 2 usage.
 `;
 
@@ -57,6 +62,8 @@ function parseInput(text, path) {
     try { return { data: JSON.parse(text), lineErrors: [], indexMap: null }; }
     catch (e) { jsonErr = e; }
   }
+  if (jsonErr && /\.sarif$/i.test(path || ""))
+    fail(`invalid SARIF JSON in ${path}: ${jsonErr.message}`);
   const reports = [], lineErrors = [], indexMap = [];
   text.split(/\r?\n/).forEach((line, i) => {
     if (!line.trim()) return; // 空行跳过，行号照实算，方便回去找
@@ -95,6 +102,11 @@ const mdCell = (v) => String(v ?? "").replace(/\|/g, "\\|").replace(/\s*\n\s*/g,
 function batchMd(r) {
   const lines = [
     `# triage queue: ${r.count} reports, ${r.uniqueCount} unique`,
+    ...(r.format === "sarif" ? ["",
+      `sarif: ${r.drivers.join(", ") || "unknown tool"}, ${r.totalResults} results, ` +
+      `${r.imported} imported` +
+      (Object.entries(r.skipped).filter(([, n]) => n)
+        .map(([k, n]) => `, skipped ${k} ${n}`).join(""))] : []),
     "",
     `severity: ${Object.entries(r.summary).map(([k, v]) => `${k} ${v}`).join(", ") || "none"}` +
       ` | SLA overdue ${r.slaSummary.overdue}, due soon ${r.slaSummary.dueSoon}, on track ${r.slaSummary.onTrack}, unknown ${r.slaSummary.unknown}` +
@@ -104,7 +116,7 @@ function batchMd(r) {
     "",
     "| # | score | severity | CVSS 3.1 | SLA due | status | title |",
     "|---|---|---|---|---|---|---|",
-    ...r.queue.map((q) => `| ${q.index} | ${q.score} | ${q.severity} | ${q.cvss.baseScore.toFixed(1)} | ${q.sla?.dueDate || "-"} | ${q.sla?.status || "-"} | ${mdCell(q.title)} |`),
+    ...r.queue.map((q) => `| ${q.index} | ${q.score} | ${q.severity} | ${q.cvss.baseScore.toFixed(1)} | ${q.sla?.dueDate || "-"} | ${q.sla?.status || "-"} | ${mdCell(q.title + (q.source?.uri ? ` (${q.source.uri}${q.source.line ? ":" + q.source.line : ""})` : ""))} |`),
   ];
   if (r.errors.length) {
     lines.push("", "failed to score:");
@@ -114,12 +126,17 @@ function batchMd(r) {
 }
 
 function batchCsv(r) {
+  const sarif = r.format === "sarif";
   const head = ["index", "score", "severity", "cvss31", "cvss40", "componentClass",
-    "slaDays", "slaDue", "slaStatus", "cwe", "title"];
+    "slaDays", "slaDue", "slaStatus", "cwe", "title",
+    ...(sarif ? ["ruleId", "location", "sarifCwe"] : [])];
   const rows = r.queue.map((q) => [q.index, q.score, q.severity,
     q.cvss.baseScore.toFixed(1), q.cvss40.baseScore.toFixed(1), q.componentClass,
     q.slaDays, q.sla?.dueDate || "", q.sla?.status || "",
-    q.cwe.candidates.map((c) => c.id).join(" "), q.title].map(csvCell).join(","));
+    q.cwe.candidates.map((c) => c.id).join(" "), q.title,
+    ...(sarif ? [q.source?.ruleId || "",
+      q.source?.uri ? q.source.uri + (q.source.line ? ":" + q.source.line : "") : "",
+      (q.source?.cwe || []).join(" ")] : [])].map(csvCell).join(","));
   return [head.join(","), ...rows].join("\n") + "\n";
 }
 
@@ -194,7 +211,7 @@ if (!cmd || cmd === "--help" || cmd === "-h" || cmd === "help") {
 if (cmd !== "batch" && cmd !== "score") fail(`unknown command: ${cmd}\n\n${HELP}`, 2);
 
 let file = null, asOf, format = "json", example = false;
-let compareFile = null, asOfBefore, asOfAfter, threshold;
+let compareFile = null, asOfBefore, asOfAfter, threshold, includeSuppressed = false;
 for (let i = 0; i < rest.length; i++) {
   const a = rest[i];
   if (a === "--as-of") asOf = rest[++i] ?? fail("--as-of needs a date", 2);
@@ -204,6 +221,7 @@ for (let i = 0; i < rest.length; i++) {
   else if (a === "--as-of-before") asOfBefore = rest[++i] ?? fail("--as-of-before needs a date", 2);
   else if (a === "--as-of-after") asOfAfter = rest[++i] ?? fail("--as-of-after needs a date", 2);
   else if (a === "--threshold") threshold = rest[++i] ?? fail("--threshold needs a number 0-1", 2);
+  else if (a === "--include-suppressed") includeSuppressed = true;
   else if (a.startsWith("--")) fail(`unknown option: ${a}`, 2);
   else if (!file) file = a;
   else fail(`unexpected argument: ${a}`, 2);
@@ -215,6 +233,7 @@ if (!file && !example)
 if (!["json", "md", "csv"].includes(format)) fail(`invalid --format: ${format} (json|md|csv)`, 2);
 if (cmd === "score" && format !== "json") fail("score only outputs json", 2);
 if (compareFile && cmd !== "batch") fail("--compare only works with batch", 2);
+if (includeSuppressed && cmd !== "batch") fail("--include-suppressed only works with batch (SARIF input)", 2);
 if (!compareFile && (asOfBefore || asOfAfter || threshold !== undefined))
   fail("--as-of-before/--as-of-after/--threshold need --compare", 2);
 if (threshold !== undefined && !Number.isFinite(Number(threshold)))
@@ -228,28 +247,45 @@ const input = example
   ? parseInput(readFileSync(new URL("../demo/reports.json", import.meta.url), "utf8"), "demo/reports.json")
   : readInput(file);
 const { data, lineErrors, indexMap } = input;
+// SARIF log 长这样：对象 + runs 数组。version 不对也先认成 SARIF，
+// 让 importSarif 给明确的版本错误，别当普通报告打分。
+const isSarif = (d) => !!d && typeof d === "object" && !Array.isArray(d) &&
+  Array.isArray(d.runs) &&
+  ("version" in d || "$schema" in d || !!d.runs[0]?.tool || !!d.runs[0]?.results);
 try {
   if (cmd === "score") {
+    if (isSarif(data))
+      fail("that is a SARIF log, not one report: use vulntriage batch <file.sarif>");
     if (!data || typeof data !== "object" || Array.isArray(data))
       fail("score input must be one report object (batch takes an array / JSONL)");
     const out = scoreVuln(asOf && data.asOf === undefined ? { ...data, asOf } : data);
     process.stdout.write(JSON.stringify(out, null, 2) + "\n");
   } else {
-    const reportsOf = (d, what) => {
+    // 一边输入归一：普通报告数组，或者 SARIF log 先导入成报告。
+    // sarif 那边还留着 sources，index 能映射回原 result 位置。
+    const sideOf = (d, what) => {
+      if (isSarif(d)) {
+        const imp = importSarif({ sarif: d, includeSuppressed });
+        return { reports: imp.reports, sarif: imp };
+      }
       const reports = Array.isArray(d) ? d : d?.reports;
       if (!Array.isArray(reports))
-        fail(`${what} input must be a JSON array, {"reports": [...]}, or JSONL ` +
-          "(one report object per line; name it .jsonl if it has just one line). " +
-          "single report? use: vulntriage score <file>");
-      return reports;
+        fail(`${what} input must be a JSON array, {"reports": [...]}, JSONL ` +
+          "(one report object per line; name it .jsonl if it has just one line), " +
+          "or a SARIF 2.1.0 log. single report? use: vulntriage score <file>");
+      return { reports, sarif: null };
     };
-    const reports = reportsOf(data, "batch");
+    const afterSide = sideOf(data, "batch");
+    const reports = afterSide.reports;
     if (compareFile) {
       // 主文件是 after（这周），--compare 指的是 before（上周）。
       // 两边都可以是 JSONL，行号映射跟 batch 一样：added/afterIndex
       // 指 after 文件的行，gone/beforeIndex 指 before 文件的行。
       const beforeInput = readInput(compareFile);
-      const out = compareBatches({ before: reportsOf(beforeInput.data, "--compare"),
+      const beforeSide = sideOf(beforeInput.data, "--compare");
+      if (includeSuppressed && !beforeSide.sarif && !afterSide.sarif)
+        fail("--include-suppressed only applies to SARIF input", 2);
+      const out = compareBatches({ before: beforeSide.reports,
         after: reports, ...(asOf ? { asOf } : {}),
         ...(asOfBefore ? { asOfBefore } : {}),
         ...(asOfAfter ? { asOfAfter } : {}),
@@ -264,16 +300,24 @@ try {
       };
       remapSide(out.before, beforeInput);
       remapSide(out.after, input);
-      const rb = (i) => beforeInput.indexMap?.[i] ?? i;
-      const ra = (i) => indexMap?.[i] ?? i;
+      // SARIF 那边 index 指原 log 里的 result 位置（跳过的也算数），
+      // 跟 JSONL 指行号一个道理：回去能找到那一条。
+      const rb = (i) => beforeInput.indexMap?.[i] ??
+        beforeSide.sarif?.sources[i]?.resultIndex ?? i;
+      const ra = (i) => indexMap?.[i] ??
+        afterSide.sarif?.sources[i]?.resultIndex ?? i;
       for (const q of out.added) { q.index = ra(q.index); q.members = q.members.map(ra); }
       for (const q of out.gone) { q.index = rb(q.index); q.members = q.members.map(rb); }
       for (const c of [...out.changed, ...out.unchanged]) {
         c.beforeIndex = rb(c.beforeIndex); c.afterIndex = ra(c.afterIndex);
       }
-      if (beforeInput.indexMap || indexMap)
-        out.inputFormats = { before: beforeInput.indexMap ? "jsonl" : "json",
-          after: indexMap ? "jsonl" : "json" };
+      const fmtOf = (inp, side) => side.sarif ? "sarif" : inp.indexMap ? "jsonl" : "json";
+      if (fmtOf(beforeInput, beforeSide) !== "json" || fmtOf(input, afterSide) !== "json")
+        out.inputFormats = { before: fmtOf(beforeInput, beforeSide),
+          after: fmtOf(input, afterSide) };
+      if (beforeSide.sarif || afterSide.sarif)
+        out.sarifSkipped = { before: beforeSide.sarif?.skipped || null,
+          after: afterSide.sarif?.skipped || null };
       process.stdout.write(format === "md" ? compareMd(out)
         : format === "csv" ? compareCsv(out)
         : JSON.stringify(out, null, 2) + "\n");
@@ -284,7 +328,11 @@ try {
           `${dropped} non-report entries dropped (rerun with --format json for details)\n`);
       if (failed || dropped) process.exit(1);
     } else {
-    const out = triageBatch({ reports, ...(asOf ? { asOf } : {}) });
+    if (includeSuppressed && !afterSide.sarif)
+      fail("--include-suppressed only applies to SARIF input", 2);
+    const out = afterSide.sarif
+      ? importSarif({ sarif: data, includeSuppressed, ...(asOf ? { asOf } : {}) })
+      : triageBatch({ reports, ...(asOf ? { asOf } : {}) });
     if (indexMap) {
       // JSONL 时 index 要指回原文件行号，不然报错说 #1 你回去找不到。
       // 队列/查重/簇里的下标一起映射，别只改一半。

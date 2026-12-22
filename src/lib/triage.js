@@ -1460,3 +1460,226 @@ export function compareBatches(rawInput = {}) {
       "counts are after duplicate clustering, so duplicate reports " +
       "coming or going do not move the unique total" };
 }
+
+
+// SARIF 导入：扫描器（CodeQL / semgrep / apkhawk 那种）吐的都是
+// SARIF 2.1.0，以前得人肉抄成 report 形状才能进队列，抄一遍
+// ruleId、位置、CWE 全丢了。这里直接吃 log：results 归一成
+// report 再走 triageBatch 排队，来源信息（driver/rule/文件:行/
+// SARIF 标的 CWE）单独挂在 source 上，不跟 mapCwe 猜的候选混。
+// SARIF 里没有 exploitability / exported 这些字段，不编：
+// 留空吃默认值，completeness 会把缺的字段标出来。
+const SARIF_LEVEL_IMPACT = { error: "high", warning: "medium", note: "low", none: "none" };
+// GitHub code scanning 的 security-severity 分档（0-10 字符串）
+function impactFromSeverity(n) {
+  return n >= 9 ? "critical" : n >= 7 ? "high" : n >= 4 ? "medium"
+    : n > 0 ? "low" : "none";
+}
+function sarifSeverity(rule, result) {
+  for (const props of [result?.properties, rule?.properties]) {
+    const raw = props?.["security-severity"];
+    if (raw === undefined || raw === null || raw === "") continue;
+    const n = Number(raw);
+    if (Number.isFinite(n) && n >= 0 && n <= 10) return n;
+  }
+  return null;
+}
+// rule 的 tags 里带 CWE：CodeQL 是 "security/cwe/cwe-079"，
+// semgrep 是 "external/cwe/cwe-79"。079 和 79 是同一个，归一。
+function sarifCwes(rule) {
+  const tags = rule?.properties?.tags;
+  if (!Array.isArray(tags)) return [];
+  const found = new Set();
+  for (const t of tags) {
+    const m = /cwe[-/](\d{1,5})\b/i.exec(String(t));
+    if (m) found.add(Number(m[1]));
+  }
+  return [...found].sort((a, b) => a - b).map(n => `CWE-${n}`);
+}
+// message 不一定是现成文本：可以是 id + arguments，文本在
+// rule.messageStrings 里，{0} {1} 占位。只读 message.text 的话
+// 这种结果标题摘要全空，看起来像没报。
+function sarifMessage(rule, result) {
+  const msg = result?.message;
+  if (!msg || typeof msg !== "object") return "";
+  if (typeof msg.text === "string" && msg.text.trim()) return msg.text.trim();
+  const tpl = msg.id ? rule?.messageStrings?.[msg.id]?.text : null;
+  if (typeof tpl === "string") {
+    const args = Array.isArray(msg.arguments) ? msg.arguments : [];
+    return tpl.replace(/\{(\d+)\}/g, (whole, i) =>
+      args[Number(i)] !== undefined ? String(args[Number(i)]) : whole).trim();
+  }
+  return typeof msg.markdown === "string" ? msg.markdown.trim() : "";
+}
+// 文件路径 -> 组件名。java/kotlin 源码树里包名就在路径里
+// （.../java/com/example/ContactsProvider.kt），拼回去分类器
+// 才认得出 provider/service。拼不出来就用文件名（去扩展名），
+// AndroidManifest.xml 这种也至少有个名字。
+function componentFromUri(uri) {
+  let path = String(uri || "").trim();
+  if (!path) return null;
+  path = path.replace(/^file:\/\//, "");
+  try { path = decodeURIComponent(path); } catch { /* % 写坏了就按原样 */ }
+  const parts = path.split(/[\\/]+/).filter(p => p && p !== "." && p !== "..");
+  if (!parts.length) return null;
+  const file = parts[parts.length - 1].replace(/\.[A-Za-z0-9]+$/, "");
+  if (!file) return null;
+  const srcIdx = Math.max(parts.lastIndexOf("java"),
+    parts.lastIndexOf("kotlin"), parts.lastIndexOf("scala"));
+  if (srcIdx >= 0 && srcIdx < parts.length - 1) {
+    const pkg = parts.slice(srcIdx + 1, -1)
+      .filter(p => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(p));
+    if (pkg.length) return truncate([...pkg, file].join("."), MAX_COMPONENT);
+  }
+  return truncate(file, MAX_COMPONENT);
+}
+
+export function importSarif(rawInput = {}) {
+  const input = asObject(rawInput);
+  // 三种传法都认：{sarif: log}、{sarif: "json string"}、log 本身
+  let log = input.sarif ?? (Array.isArray(input.runs) ? input : undefined);
+  if (log === undefined || log === null)
+    throw new Error("import-sarif: missing required field: sarif");
+  if (typeof log === "string") {
+    try { log = JSON.parse(log); }
+    catch (e) { throw new Error(`import-sarif: invalid JSON in sarif: ${e.message}`); }
+  }
+  if (!log || typeof log !== "object" || Array.isArray(log) || !Array.isArray(log.runs))
+    throw new Error("import-sarif: sarif must be a SARIF log object with a runs array");
+  if (!log.runs.length)
+    throw new Error("import-sarif: sarif.runs is empty, nothing to import");
+  // 1.0 的形状跟 2.1.0 完全不一样，硬解析只会出垃圾，明确拒
+  if (log.version !== undefined && log.version !== "2.1.0")
+    throw new Error(`import-sarif: unsupported SARIF version ${echo(log.version)} (expected 2.1.0)`);
+  const includeSuppressed = parseBool(input.includeSuppressed, "includeSuppressed") === true;
+  if (hasField(input, "asOf")) parseIsoDate(input.asOf, "asOf");
+
+  const skipped = { suppressed: 0, absent: 0, notFailing: 0, malformed: 0, overLimit: 0 };
+  const drivers = [];
+  const candidates = []; // {report, source, rank, resultIndex}
+  let totalResults = 0;
+  log.runs.forEach((run, runIdx) => {
+    if (!run || typeof run !== "object" || Array.isArray(run))
+      throw new Error(`import-sarif: runs[${runIdx}] must be an object`);
+    if (run.results !== undefined && !Array.isArray(run.results))
+      throw new Error(`import-sarif: runs[${runIdx}].results must be an array`);
+    const driver = run.tool?.driver && typeof run.tool.driver === "object"
+      ? run.tool.driver : {};
+    const driverName = typeof driver.name === "string" && driver.name.trim()
+      ? driver.name.trim() : null;
+    if (driverName && !drivers.includes(driverName)) drivers.push(driverName);
+    // rules 在 driver 里，CodeQL 还会塞 tool.extensions[].driver.rules
+    const rules = [];
+    const collect = (d) => { if (Array.isArray(d?.rules)) rules.push(...d.rules); };
+    collect(driver);
+    if (Array.isArray(run.tool?.extensions))
+      for (const ext of run.tool.extensions) collect(ext?.driver);
+    const ruleById = new Map();
+    for (const r of rules)
+      if (r && typeof r === "object" && typeof r.id === "string") ruleById.set(r.id, r);
+    // 扫描时间当 reportedAt，SLA 到期日才算得出来。时间写坏了
+    // 就当没有，不因为一个时间戳把整批导入打回去。
+    let reportedAt = null;
+    const inv = Array.isArray(run.invocations) ? run.invocations[0] : null;
+    for (const t of [inv?.endTimeUtc, inv?.startTimeUtc]) {
+      if (typeof t !== "string") continue;
+      try { reportedAt = parseIsoDate(t, "reportedAt").day; break; }
+      catch { /* 下一个 */ }
+    }
+    for (const result of run.results || []) {
+      const resultIndex = totalResults++;
+      if (!result || typeof result !== "object" || Array.isArray(result)) {
+        skipped.malformed++; continue;
+      }
+      // kind=pass/notApplicable 是"查过了没问题"，不是 finding。
+      // baselineState=absent 是这次没再出现（修了或没扫到），
+      // 也不该进队列。suppressions 是人已经压掉的，默认尊重，
+      // includeSuppressed 才捞回来。跳过多少全计数，不静默吞。
+      if (result.kind === "pass" || result.kind === "notApplicable") {
+        skipped.notFailing++; continue;
+      }
+      if (result.baselineState === "absent") { skipped.absent++; continue; }
+      const suppressed = Array.isArray(result.suppressions) && result.suppressions.length > 0;
+      if (suppressed && !includeSuppressed) { skipped.suppressed++; continue; }
+      const ruleId = typeof result.ruleId === "string" ? result.ruleId
+        : typeof result.rule?.id === "string" ? result.rule.id : null;
+      const rule = (ruleId && ruleById.get(ruleId)) ||
+        (Number.isInteger(result.ruleIndex) ? rules[result.ruleIndex] : null) || null;
+      const message = sarifMessage(rule, result);
+      const short = typeof rule?.shortDescription?.text === "string"
+        ? rule.shortDescription.text.trim() : "";
+      const ruleName = typeof rule?.name === "string"
+        ? rule.name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[-_]+/g, " ").trim() : "";
+      const title = truncate(short || ruleName ||
+        message.split("\n")[0] || ruleId || "(untitled finding)", MAX_TITLE);
+      const summary = truncate(message ||
+        (typeof rule?.fullDescription?.text === "string" ? rule.fullDescription.text : "") ||
+        (typeof rule?.help?.text === "string" ? rule.help.text : ""), MAX_SUMMARY);
+      const loc = Array.isArray(result.locations) ? result.locations[0] : null;
+      const phys = loc?.physicalLocation;
+      const uri = typeof phys?.artifactLocation?.uri === "string"
+        ? phys.artifactLocation.uri : null;
+      const line = Number.isInteger(phys?.region?.startLine)
+        ? phys.region.startLine : null;
+      const logical = Array.isArray(loc?.logicalLocations)
+        ? loc.logicalLocations.find(l => typeof l?.fullyQualifiedName === "string")
+        : null;
+      const component = logical
+        ? truncate(logical.fullyQualifiedName, MAX_COMPONENT)
+        : componentFromUri(uri);
+      const severity = sarifSeverity(rule, result);
+      const levelRaw = typeof result.level === "string" ? result.level
+        : typeof rule?.defaultConfiguration?.level === "string"
+          ? rule.defaultConfiguration.level : "warning";
+      const level = Object.hasOwn(SARIF_LEVEL_IMPACT, levelRaw) ? levelRaw : "warning";
+      const impact = severity !== null
+        ? impactFromSeverity(severity) : SARIF_LEVEL_IMPACT[level];
+      // partialFingerprints 是扫描器给的稳定 id，compare-batches
+      // 靠它认"上周那个洞这周还在"，行号挪了也不怕。没有就不编。
+      let id = null;
+      for (const fps of [result.partialFingerprints, result.fingerprints]) {
+        if (!fps || typeof fps !== "object" || Array.isArray(fps)) continue;
+        const keys = Object.keys(fps).filter(k =>
+          typeof fps[k] === "string" && fps[k].trim()).sort();
+        if (keys.length) { id = fps[keys[0]].trim(); break; }
+      }
+      const report = { title, impact };
+      if (summary) report.summary = summary;
+      if (component) report.component = component;
+      if (id) report.id = id;
+      if (reportedAt) report.reportedAt = reportedAt;
+      candidates.push({ report, resultIndex,
+        // 超限时先留严重的：security-severity 没有就拿 impact 档位顶
+        rank: severity !== null ? severity
+          : { critical: 9, high: 7, medium: 4, low: 1, none: 0 }[impact],
+        source: { resultIndex, driver: driverName, ruleId: ruleId || rule?.id || null,
+          level, securitySeverity: severity, cwe: sarifCwes(rule),
+          uri, line, ...(suppressed ? { suppressed: true } : {}) } });
+    }
+  });
+
+  // batch 上限 100 是查重两两比对的成本线，导入也守。超了按
+  // 严重度留前 100（同级按文件顺序），丢了多少明说。
+  let kept = candidates;
+  if (candidates.length > MAX_BATCH) {
+    kept = [...candidates]
+      .sort((a, b) => b.rank - a.rank || a.resultIndex - b.resultIndex)
+      .slice(0, MAX_BATCH)
+      .sort((a, b) => a.resultIndex - b.resultIndex);
+    skipped.overLimit = candidates.length - MAX_BATCH;
+  }
+  const reports = kept.map(c => c.report);
+  const sources = kept.map(c => c.source);
+  const batch = triageBatch({ reports,
+    ...(hasField(input, "asOf") ? { asOf: input.asOf } : {}) });
+  // 队列条目挂回来源，triage 的人不用再翻 SARIF 对位置
+  for (const q of batch.queue) q.source = sources[q.index];
+  for (const e of batch.errors) e.source = sources[e.index];
+  return { format: "sarif", version: log.version || "2.1.0", drivers,
+    totalResults, imported: reports.length, skipped,
+    reports, sources, ...batch,
+    note: "impact from security-severity when present, else SARIF level " +
+      "(error=high, warning=medium, note=low); exploitability/exported " +
+      "are not in SARIF, left unset so completeness shows the defaults. " +
+      "source.cwe is what the scanner tagged, cwe.candidates is map-cwe's guess" };
+}

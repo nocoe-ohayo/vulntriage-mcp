@@ -11,6 +11,7 @@ export const exportCvssAction = handlers.exportCvssAction;
 export const findDuplicatesAction = handlers.findDuplicatesAction;
 export const mapCweAction = handlers.mapCweAction;
 export const compareBatchesAction = handlers.compareBatchesAction;
+export const importSarifAction = handlers.importSarifAction;
 
 export async function generateJiraIssueAction(payload) {
   return handlers.generateJiraIssueAction(payload, (body) =>

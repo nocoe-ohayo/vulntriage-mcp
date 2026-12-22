@@ -1,5 +1,28 @@
 # changelog
 
+## 3.7.0
+
+- 10th tool `import-sarif`: SARIF 2.1.0 log in (CodeQL / semgrep /
+  apkhawk), ranked queue out. results become reports, rule id +
+  file:line + scanner-tagged CWE ride along in `source`, kept
+  apart from map-cwe's guessed candidates
+- suppressed / absent / pass / malformed results skipped and
+  counted, not silently swallowed. `--include-suppressed` /
+  `includeSuppressed` digs the pressed ones back up
+- impact from `security-severity` when the scanner gave one,
+  else SARIF level. exploitability/exported are not in SARIF,
+  left unset so completeness flags the defaults instead of
+  inventing fields. fingerprint becomes report id, invocation
+  time becomes reportedAt, java/kotlin paths become component
+  names. over 100 results keeps the 100 most severe, says so
+- cli: `batch results.sarif` (md/csv carry location, csv gains
+  ruleId/location/sarifCwe), `--compare` takes SARIF on either
+  side so scan-vs-scan diffs match by fingerprint. demo grows
+  a sarif import at the end
+- deployed Forge is still 3.2.1 (7 tools), this is local until
+  the next `forge deploy`
+- 130 tests
+
 ## 3.6.0
 
 - 9th tool `compare-batches`: two batches in, trend out.

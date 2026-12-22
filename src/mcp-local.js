@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // 本地 stdio 版 MCP，没有 Atlassian 站点也能试。
-// 工具列表跟 manifest 里那 9 个保持一致，加工具记得两边都加。
-import { scoreVuln, classifyComponent, suggestRemediation, generateJiraIssue, triageBatch, exportCvss, findDuplicates, mapCwe, compareBatches } from "./lib/triage.js";
+// 工具列表跟 manifest 里那 10 个保持一致，加工具记得两边都加。
+import { scoreVuln, classifyComponent, suggestRemediation, generateJiraIssue, triageBatch, exportCvss, findDuplicates, mapCwe, compareBatches, importSarif } from "./lib/triage.js";
 
 // inputSchema 以前是空 object，客户端根本不知道该传什么。
 // 字段跟 manifest 的 inputs 对齐，枚举写进 schema 让客户端先拦一层。
@@ -78,6 +78,14 @@ const TOOLS = {
       asOfAfter: str("ISO date for the after batch (overrides asOf)"),
       threshold: { type: "number", minimum: 0, maximum: 1, description: "Match similarity threshold, default 0.4" } },
       ["before", "after"]) },
+  import_sarif: { fn: importSarif, required: ["sarif"],
+    description: "Import a SARIF 2.1.0 scanner log (CodeQL/semgrep/apkhawk): results become reports, ranked queue out, suppressed/absent/pass skipped and counted",
+    inputSchema: schema({
+      sarif: { anyOf: [{ type: "object", description: "SARIF 2.1.0 log object" },
+        { type: "string", description: "SARIF log as JSON string (same as Forge action)" }] },
+      asOf: str("ISO date to judge SLA overdue/due-soon against"),
+      includeSuppressed: bool("Also import suppressed results (default skip)") },
+      ["sarif"]) },
 };
 // 字符串形式的 reports/candidates/report 跟 Forge handler 一样兜底解析。
 // 解析失败就报错，别静默空批（跟 handler 那边一个口径）。
@@ -92,6 +100,7 @@ function normalizeArgs(name, args) {
     if (!ok) throw new Error(`${key} must be a JSON ${kind}`);
   };
   if (name === "triage_batch") parse("reports", "array");
+  if (name === "import_sarif") parse("sarif", "object");
   if (name === "compare_batches") { parse("before", "array"); parse("after", "array"); }
   if (name === "find_duplicates") { parse("report", "object"); parse("candidates", "array"); parse("reports", "array"); }
   // 必填跟 manifest 对齐，schema 写了 required 也得真拦
@@ -114,7 +123,7 @@ function handleLine(line) {
   const reply = (result) => send({ jsonrpc: "2.0", id: msg.id ?? null, result });
   const replyError = (code, message) =>
     send({ jsonrpc: "2.0", id: msg.id ?? null, error: { code, message } });
-  if (msg.method === "initialize") return reply({ protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "vulntriage-mcp", version: "3.6.0" } });
+  if (msg.method === "initialize") return reply({ protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "vulntriage-mcp", version: "3.7.0" } });
   if (msg.method === "ping") return reply({});
   if (msg.method === "tools/list") return reply({ tools: Object.entries(TOOLS).map(([name, t]) =>
     ({ name, description: t.description, inputSchema: t.inputSchema })) });

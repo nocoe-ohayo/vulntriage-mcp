@@ -1,5 +1,8 @@
-import { scoreVuln, generateJiraIssue, triageBatch, findDuplicates, compareBatches } from "../src/lib/triage.js";
+import { scoreVuln, generateJiraIssue, triageBatch, findDuplicates, compareBatches, importSarif } from "../src/lib/triage.js";
 import reports from "./reports.json" with { type: "json" };
+import { readFileSync } from "node:fs";
+// .sarif 扩展名 node 的 json import 不认，老实读文件 parse
+const sarifLog = JSON.parse(readFileSync(new URL("./results.sarif", import.meta.url), "utf8"));
 
 // reports.json 是编的例子，细节别当真。但写得跟真收到的差不多：
 // 中英混、字段缺、有人 impact 都没填。整齐的假报告测不出啥。
@@ -65,3 +68,14 @@ for (const q of diff.gone) console.log(`  - [${q.index}] ${q.severity} ${q.score
 for (const c of diff.changed)
   console.log(`  ~ ${c.title}: score ${c.scoreBefore} -> ${c.scoreAfter},` +
     ` SLA ${c.slaStatusBefore} -> ${c.slaStatusAfter}, duplicates ${c.clusterSizeBefore} -> ${c.clusterSizeAfter}`);
+
+// 扫描器那边吐的是 SARIF，不是 report 形状。直接导入排队：
+// 被人压掉的（suppressed）和这次没出现的（absent）跳过并计数，
+// 不静默吞。impact 从 security-severity/level 来，exploitability
+// SARIF 里没有，就留空吃默认，completeness 会标出来。
+const imp = importSarif({ sarif: sarifLog, asOf: "2026-12-23" });
+console.log(`\nsarif import (${imp.drivers.join(", ")}): ${imp.totalResults} results, ` +
+  `${imp.imported} imported, skipped suppressed ${imp.skipped.suppressed}, absent ${imp.skipped.absent}`);
+for (const q of imp.queue)
+  console.log(`  #${q.source.resultIndex} ${q.severity} ${q.score}/100 ${q.title} ` +
+    `(${q.source.uri}:${q.source.line}, ${q.source.cwe.join(" ") || "no cwe tag"})`);

@@ -22,7 +22,7 @@ bro 这是同一个 bug。三个工单。而且人们还在吵严重程度。
 所以我给 Codegeist 2026 做了这个。Apps for Software Teams。
 也在冲 Atlassian MCP 奖。
 
-9 个 MCP 工具。Rovo agent 在 Jira 里调它们。给报告打分。
+10 个 MCP 工具。Rovo agent 在 Jira 里调它们。给报告打分。
 查重。算 CVSS。起草 jira issue。
 
 打分是规则。我写的。不是 LLM。同样的报告，同样的分，
@@ -42,7 +42,7 @@ impact 都没填。没事，默认值顶上，它会明说。
 
 ## 工具
 
-Forge `rovo:mcp` 模块。9 个工具。
+Forge `rovo:mcp` 模块。10 个工具。
 
 | 工具 | 它干啥 |
 |---|---|
@@ -55,6 +55,7 @@ Forge `rovo:mcp` 模块。9 个工具。
 | `find-duplicates` | 查重。token 相似度 + 中英概念相似度。展示共享词/概念。没 embedding |
 | `map-cwe` | 按组件类和报告关键词给 CWE 候选 + OWASP MASVS，带理由和置信度。候选不是定论 |
 | `compare-batches` | 两批进，趋势出。新增/消失/分数+严重度+SLA 变化，先聚类去重再匹配，重复报告不许假装进展。同 `id`/`jiraKey` 改了标题也认 |
+| `import-sarif` | SARIF 2.1.0 log 进（CodeQL/semgrep/apkhawk），排好序的队列出。suppressed/absent/pass 跳过并计数。每条带 rule id、文件:行、扫描器标的 CWE。impact 从 `security-severity` 或 level 来，exploitability SARIF 里没有，留空，completeness 会标出来 |
 
 分数看：impact、exploitability、导出没权限、用户交互、
 提权、持久化、版本扩散。
@@ -115,15 +116,15 @@ en–en、zh–zh、zh–en。难负例在里面。
 不需要 Atlassian 账号。Node.js ≥ 20。
 
 ```bash
-npm test            # 114 个单元测试。CVSS 向量、handler、MCP 冒烟、查重 eval、CLI、模糊输入
-npm run demo        # 5 份示例报告，故意乱的。打分、查重、队列、jira 草稿头
+npm test            # 130 个单元测试。CVSS 向量、handler、MCP 冒烟、查重 eval、CLI、模糊输入
+npm run demo        # 5 份示例报告，故意乱的。打分、查重、队列、jira 草稿头、SARIF 导入
 npm run mcp:local   # stdio MCP server。把 MCP 客户端指过来
 npm run eval:dedupe # 40 对标注的 precision/recall
 ```
 
 命名那事：Forge/Rovo 工具用连字符。`score-vuln`。
 那是 Forge action-key 风格。本地 MCP 用下划线。`score_vuln`。
-正常 MCP 惯例。同样的 9 个工具。同样的函数。只是拼写不同。
+正常 MCP 惯例。同样的 10 个工具。同样的函数。只是拼写不同。
 
 ## 命令行，给人用的
 
@@ -136,6 +137,8 @@ node src/cli.js batch inbox.jsonl --format csv > queue.csv
 cat reports.json | node src/cli.js batch -
 node src/cli.js score one-report.json
 node src/cli.js batch this-week.json --compare last-week.json --format md
+node src/cli.js batch results.sarif --format md
+node src/cli.js batch this-week.sarif --compare last-week.sarif --format md
 ```
 
 json 给脚本。md 贴周报。csv 扔表格。
@@ -155,6 +158,18 @@ JSONL 也吃。一行一条，扫描器导出来就长这样。
 各的日期判 SLA，所以分数没动、但从 due-soon 悄悄老化到
 overdue 的洞也会出现在 changed 里。
 gone 是"新批里没了"。不是"有人修好了"的证据。bro。
+
+扫描器吐的是 SARIF，不是我的 report 形状。行。`batch` 直接吃
+SARIF 2.1.0，CodeQL/semgrep/apkhawk 都行。results 变报告，
+队列出来，每行带文件:行和 rule id。suppressed（人已经压掉的）、
+absent（这次没出现）、pass 的跳过，表头计数，不静默吞。
+`--include-suppressed` 把压掉的捞回来。impact 扫描器给了
+`security-severity` 就用它，没给就看 level（error=high、
+warning=medium、note=low）。exploitability/exported SARIF 里
+没有。我不编。留空，completeness 标出默认值，分数对自己
+不知道啥是诚实的。fingerprint 当报告 `id`，所以 `--compare`
+上周扫描 vs 这周扫描，行号挪了还认得同一个洞。超过 100 条？
+留最严重的 100 条，丢了多少明说。
 
 ## Claude / Cursor，本地 MCP
 
@@ -213,7 +228,7 @@ forge install --site <your-site>.atlassian.net --product Jira -e production
 
 问同样的事：*"Score this report: exported ContactsProvider, no permission guard, high impact, functional exploit."*
 
-版本：`package.json` 现在 3.6.0，本地版加了 `compare-batches` 和 CLI。线上 Forge 还是 3.2.1 的 7 工具版，下次 `forge deploy` 才上去。
+版本：`package.json` 现在 3.7.0，本地版加了 `import-sarif` 和 CLI。线上 Forge 还是 3.2.1 的 7 工具版，下次 `forge deploy` 才上去。
 跟部署的 Forge 版本走，7 工具构建。Forge 每次 `forge deploy`
 分配自己的部署版本号。重新部署后 console 可能显示更新的
 数字，直到 package.json 升。`manifest.yml` 的工具面是事实来源。
@@ -235,7 +250,7 @@ commit 历史里有。
 ## 代码布局
 
 ```
-manifest.yml        rovo:mcp 模块 + 9 个 action，只写 jira-work scope
+manifest.yml        rovo:mcp 模块 + 10 个 action，只写 jira-work scope
 src/index.js        Forge 入口。把真 Jira 创建接进 handler
 src/handlers.js     handler 逻辑。JSON 字符串回退、草稿 vs 创建闸门
 src/lib/triage.js   纯核心。打分/CVSS/查重/修复。没 I/O
