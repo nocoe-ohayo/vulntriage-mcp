@@ -1,5 +1,25 @@
 # changelog
 
+## 3.6.0
+
+- 9th tool `compare-batches`: two batches in, trend out.
+  added / gone / score+severity+SLA changes, matched after
+  duplicate clustering, so a bug filed 3x last week and 1x
+  now is not "two fixed" — net change counts unique bugs.
+  same id/key/jiraKey matches even if the title was rewritten,
+  identical content matches even when similarity is capped,
+  otherwise similarity with a threshold (default 0.4)
+- cli: `batch this-week.json --compare last-week.json`,
+  json/md/csv, JSONL on both sides with line-number indexes.
+  `--as-of-before`/`--as-of-after` judge each side at its own
+  date, so SLA ageing (due-soon -> overdue) shows as changed
+  even when the score never moved. gone = not in the newer
+  batch, not proof of a fix, and it says so
+- fixed uniqueCount inflating when a duplicate cluster was
+  all failed reports
+- demo grows a one-week-later compare at the end
+- 114 tests
+
 ## 3.5.0
 
 - cli eats JSONL now: one report per line, scanner-export style.

@@ -1259,8 +1259,10 @@ export function triageBatch(rawInput = {}) {
       .sort((a, b) => (scoreByIndex.get(b) ?? -1) - (scoreByIndex.get(a) ?? -1) || a - b)[0];
     return { representative, members, size: members.length };
   });
-  const uniqueCount = scored.length -
-    clusters.reduce((acc, c) => acc + c.members.filter(i => scoreByIndex.has(i)).length - 1, 0);
+  // 簇里全是打分失败的条目时别减出负数来（以前 uniqueCount 能比
+  // scored 还大，compare 的净变化就跟着错）
+  const uniqueCount = scored.length - clusters.reduce((acc, c) =>
+    acc + Math.max(0, c.members.filter(i => scoreByIndex.has(i)).length - 1), 0);
   const slaSummary = { overdue: 0, dueSoon: 0, onTrack: 0, unknown: 0 };
   for (const x of scored) {
     if (!x.sla?.status) slaSummary.unknown++;
@@ -1274,4 +1276,187 @@ export function triageBatch(rawInput = {}) {
     // 队列里顺手标一下重复，免得同一个洞开两张单（最多 50 对，多的计数）
     duplicates, totalDuplicates: dup.totalPairs, duplicatesTruncated: dup.truncated,
     clusters };
+}
+
+// 两批对比：上周收件箱 vs 这周，到底多了啥、少了啥、哪个变严重了。
+// 以前只能把两份队列摆一起人肉对，重复报告还把数字搅浑。
+// 这里先各自聚类去重（同 triageBatch 的簇），再在"唯一洞"层面
+// 一对一匹配：before 有 3 份重复、after 只剩 1 份，那不叫修了
+// 2 个，叫同一个洞少了两份重复报告。净变化按唯一数算才不骗人。
+const ID_FIELDS = ["id", "key", "reportId", "jiraKey", "issueKey"];
+function reportIds(report) {
+  const ids = new Set();
+  for (const f of ID_FIELDS) {
+    const v = report?.[f];
+    if ((typeof v === "string" && v.trim()) || typeof v === "number")
+      ids.add(String(v).trim());
+  }
+  return ids;
+}
+// 内容一模一样就是同一份（asOf 是调用方给的"今天"，不算内容）。
+// 光靠相似度的话，只有 component 的报告被封顶 0.39，
+// 自己跟自己比都会变成"一个消失一个新增"，太蠢。
+function stableKey(v) {
+  if (!v || typeof v !== "object") return JSON.stringify(v) ?? "null";
+  if (Array.isArray(v)) return `[${v.map(stableKey).join(",")}]`;
+  return `{${Object.keys(v).filter(k => k !== "asOf").sort()
+    .map(k => `${JSON.stringify(k)}:${stableKey(v[k])}`).join(",")}}`;
+}
+
+// 一批压成唯一洞列表：簇取分最高的代表（跟 triageBatch 一致），
+// 没进簇的单飞。打分失败的不进唯一数，failed 里单独报。
+function uniqueItems(batch, rawReports) {
+  const scoredByIndex = new Map(batch.queue.map(q => [q.index, q]));
+  const clustered = new Set();
+  const items = [];
+  for (const c of batch.clusters) {
+    const members = c.members.filter(i => scoredByIndex.has(i));
+    if (!members.length) continue;
+    members.forEach(i => clustered.add(i));
+    const rep = [...members].sort((a, b) =>
+      scoredByIndex.get(b).score - scoredByIndex.get(a).score || a - b)[0];
+    items.push({ rep: scoredByIndex.get(rep), members });
+  }
+  for (const q of batch.queue)
+    if (!clustered.has(q.index)) items.push({ rep: q, members: [q.index] });
+  for (const it of items) {
+    it.ids = new Set(it.members.flatMap(i => [...reportIds(rawReports[i])]));
+    it.prepared = it.members.map(i => prepare(rawReports[i]));
+    it.keys = it.members.map(i => stableKey(rawReports[i]));
+  }
+  return items;
+}
+
+const SEVERITIES = ["Critical", "High", "Medium", "Low", "Informational"];
+function sideSummary(batch, items) {
+  const uniqueSeverity = Object.fromEntries(SEVERITIES.map(s => [s, 0]));
+  const uniqueSla = { overdue: 0, dueSoon: 0, onTrack: 0, unknown: 0 };
+  for (const { rep } of items) {
+    uniqueSeverity[rep.severity]++;
+    if (!rep.sla?.status) uniqueSla.unknown++;
+    else if (rep.sla.status === "overdue") uniqueSla.overdue++;
+    else if (rep.sla.status === "due-soon") uniqueSla.dueSoon++;
+    else uniqueSla.onTrack++;
+  }
+  const avg = items.length
+    ? Math.round(items.reduce((a, x) => a + x.rep.score, 0) / items.length * 10) / 10
+    : null;
+  return { count: batch.count, uniqueCount: items.length,
+    failed: batch.failed, dropped: batch.dropped, errors: batch.errors,
+    summary: batch.summary, slaSummary: batch.slaSummary,
+    uniqueSeverity, uniqueSla, avgScore: avg,
+    maxScore: items.length ? Math.max(...items.map(x => x.rep.score)) : null };
+}
+
+const brief = (it) => ({ index: it.rep.index, title: it.rep.title,
+  ...(it.ids.size ? { id: [...it.ids][0] } : {}),
+  score: it.rep.score, severity: it.rep.severity, slaDays: it.rep.slaDays,
+  slaDue: it.rep.sla?.dueDate || null, slaStatus: it.rep.sla?.status || null,
+  cvss31: it.rep.cvss.baseScore, clusterSize: it.members.length,
+  members: it.members });
+
+export function compareBatches(rawInput = {}) {
+  const input = asObject(rawInput);
+  const beforeRaw = input.before ?? input.beforeReports;
+  const afterRaw = input.after ?? input.afterReports;
+  if (beforeRaw === undefined || beforeRaw === null)
+    throw new Error("compare-batches: missing required field: before");
+  if (afterRaw === undefined || afterRaw === null)
+    throw new Error("compare-batches: missing required field: after");
+  cleanReports(beforeRaw, "before"); // 只借它校验形状/上限，报错带字段名
+  cleanReports(afterRaw, "after");
+  // 匹配阈值默认 0.4（likely-duplicate 线）。0.25 的 possible
+  // 太松，跨周匹配误认成同一个洞比漏认更坑；想松自己传。
+  const threshold = input.threshold === undefined || input.threshold === null ||
+    input.threshold === "" ? 0.4 : parseThreshold(input.threshold);
+  // asOfBefore/asOfAfter 分开给，SLA 状态随时间恶化才看得出来：
+  // 同一个洞上周 due-soon、这周 overdue，分数没动也算 changed。
+  const asOfBefore = input.asOfBefore ?? input.asOf;
+  const asOfAfter = input.asOfAfter ?? input.asOf;
+  for (const [v, f] of [[asOfBefore, "asOfBefore"], [asOfAfter, "asOfAfter"]])
+    if (hasField({ v }, "v")) parseIsoDate(v, f); // 空批也要验，别吞坏日期
+  const beforeBatch = triageBatch({ reports: beforeRaw,
+    ...(hasField({ v: asOfBefore }, "v") ? { asOf: asOfBefore } : {}) });
+  const afterBatch = triageBatch({ reports: afterRaw,
+    ...(hasField({ v: asOfAfter }, "v") ? { asOf: asOfAfter } : {}) });
+  const beforeItems = uniqueItems(beforeBatch, beforeRaw);
+  const afterItems = uniqueItems(afterBatch, afterRaw);
+
+  // 候选匹配：同 id 最硬（标题全改了也认），内容全同次之，
+  // 再往下靠相似度（簇成员两两取最高，代表换了写法也不怕）。
+  // 贪心一对一：最像的先占位，一个洞不许同时认两个爹。
+  const candidates = [];
+  beforeItems.forEach((b, bi) => afterItems.forEach((a, ai) => {
+    const idMatch = [...b.ids].some(id => a.ids.has(id));
+    const identical = b.keys.some(k => a.keys.includes(k));
+    let similarity = 0;
+    for (const bp of b.prepared) for (const ap of a.prepared)
+      similarity = Math.max(similarity, similarityPrepared(bp, ap).similarity);
+    if (!idMatch && !identical && similarity < threshold) return;
+    candidates.push({ bi, ai, similarity,
+      matchedBy: idMatch ? "id" : identical ? "identical" : "similarity" });
+  }));
+  const rank = { id: 0, identical: 1, similarity: 2 };
+  candidates.sort((x, y) => rank[x.matchedBy] - rank[y.matchedBy] ||
+    y.similarity - x.similarity ||
+    beforeItems[x.bi].rep.index - beforeItems[y.bi].rep.index ||
+    afterItems[x.ai].rep.index - afterItems[y.ai].rep.index);
+  const matchedBefore = new Map(), matchedAfter = new Set();
+  for (const c of candidates) {
+    if (matchedBefore.has(c.bi) || matchedAfter.has(c.ai)) continue;
+    matchedBefore.set(c.bi, c); matchedAfter.add(c.ai);
+  }
+
+  const added = [], gone = [], changed = [], unchanged = [];
+  afterItems.forEach((a, ai) => { if (!matchedAfter.has(ai)) added.push(brief(a)); });
+  beforeItems.forEach((b, bi) => {
+    const c = matchedBefore.get(bi);
+    if (!c) { gone.push(brief(b)); return; }
+    const a = afterItems[c.ai];
+    const entry = { beforeIndex: b.rep.index, afterIndex: a.rep.index,
+      title: a.rep.title, matchedBy: c.matchedBy, similarity: c.similarity,
+      scoreBefore: b.rep.score, scoreAfter: a.rep.score,
+      scoreDelta: a.rep.score - b.rep.score,
+      severityBefore: b.rep.severity, severityAfter: a.rep.severity,
+      slaDaysBefore: b.rep.slaDays, slaDaysAfter: a.rep.slaDays,
+      slaDueBefore: b.rep.sla?.dueDate || null, slaDueAfter: a.rep.sla?.dueDate || null,
+      slaStatusBefore: b.rep.sla?.status || null, slaStatusAfter: a.rep.sla?.status || null,
+      cvss31Before: b.rep.cvss.baseScore, cvss31After: a.rep.cvss.baseScore,
+      cvss31Delta: Math.round((a.rep.cvss.baseScore - b.rep.cvss.baseScore) * 10) / 10,
+      clusterSizeBefore: b.members.length, clusterSizeAfter: a.members.length };
+    if (b.rep.title !== a.rep.title) entry.beforeTitle = b.rep.title;
+    const isChanged = entry.scoreDelta !== 0 ||
+      entry.severityBefore !== entry.severityAfter ||
+      entry.slaStatusBefore !== entry.slaStatusAfter ||
+      entry.slaDueBefore !== entry.slaDueAfter ||
+      entry.clusterSizeBefore !== entry.clusterSizeAfter;
+    if (isChanged) changed.push(entry);
+    else unchanged.push({ beforeIndex: entry.beforeIndex, afterIndex: entry.afterIndex,
+      title: entry.title, score: entry.scoreAfter, severity: entry.severityAfter,
+      matchedBy: entry.matchedBy, similarity: entry.similarity,
+      clusterSize: entry.clusterSizeAfter });
+  });
+  added.sort((x, y) => y.score - x.score || x.index - y.index);
+  gone.sort((x, y) => y.score - x.score || x.index - y.index);
+  changed.sort((x, y) => Math.abs(y.scoreDelta) - Math.abs(x.scoreDelta) ||
+    y.scoreAfter - x.scoreAfter || x.afterIndex - y.afterIndex);
+  unchanged.sort((x, y) => y.score - x.score || x.afterIndex - y.afterIndex);
+
+  const before = sideSummary(beforeBatch, beforeItems);
+  const after = sideSummary(afterBatch, afterItems);
+  const deltaOf = (x, y) => Object.fromEntries(
+    Object.keys(x).map(k => [k, y[k] - x[k]]));
+  return { threshold, before, after,
+    net: { added: added.length, gone: gone.length,
+      changed: changed.length, unchanged: unchanged.length,
+      uniqueDelta: after.uniqueCount - before.uniqueCount,
+      countDelta: after.count - before.count,
+      severityDelta: deltaOf(before.uniqueSeverity, after.uniqueSeverity),
+      slaDelta: deltaOf(before.uniqueSla, after.uniqueSla),
+      avgScoreDelta: before.avgScore === null || after.avgScore === null
+        ? null : Math.round((after.avgScore - before.avgScore) * 10) / 10 },
+    added, gone, changed, unchanged,
+    note: "gone = not in the after batch, not proof it was fixed; " +
+      "counts are after duplicate clustering, so duplicate reports " +
+      "coming or going do not move the unique total" };
 }

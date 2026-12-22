@@ -1,4 +1,4 @@
-import { scoreVuln, generateJiraIssue, triageBatch, findDuplicates } from "../src/lib/triage.js";
+import { scoreVuln, generateJiraIssue, triageBatch, findDuplicates, compareBatches } from "../src/lib/triage.js";
 import reports from "./reports.json" with { type: "json" };
 
 // reports.json 是编的例子，细节别当真。但写得跟真收到的差不多：
@@ -44,3 +44,24 @@ console.log(`\njira draft for [${batch.queue[0].index}], head only:`);
 console.log(issue.summary, "| priority:", issue.priority, "| labels:", issue.labels.join(","));
 console.log(head.join("\n").trimEnd());
 console.log(`... +${lines.length - head.length} more lines (cvss derivation, remediation, verification)`);
+
+// 一周后又来一批：zip slip 那条没了，通讯录那条查出还能提权，
+// 静默安装被重复报了一份，新来个蓝牙的。compare 看净变化，
+// 重复报告不许把"唯一洞"数字搅浑。
+const lastWeek = reports.map(r => ({ ...r, reportedAt: "2026-12-01" }));
+const thisWeek = [lastWeek[0], lastWeek[1], { ...lastWeek[1] },
+  { ...lastWeek[2], privilegeEscalation: true }, lastWeek[4],
+  { title: "bluetooth pairing bypass, no user confirmation",
+    component: "com.example.bt.PairingService", impact: "high",
+    exploitability: "poc", exported: true, permissionGuard: false,
+    requiresUserInteraction: false, reportedAt: "2026-12-20" }];
+const diff = compareBatches({ before: lastWeek, after: thisWeek,
+  asOfBefore: "2026-12-08", asOfAfter: "2026-12-23" });
+console.log(`\none week later, batch compare: unique ${diff.before.uniqueCount} -> ${diff.after.uniqueCount}` +
+  ` (net ${diff.net.uniqueDelta >= 0 ? "+" : ""}${diff.net.uniqueDelta}),` +
+  ` added ${diff.net.added}, gone ${diff.net.gone}, changed ${diff.net.changed}, unchanged ${diff.net.unchanged}`);
+for (const q of diff.added) console.log(`  + [${q.index}] ${q.severity} ${q.score} ${q.title}`);
+for (const q of diff.gone) console.log(`  - [${q.index}] ${q.severity} ${q.score} ${q.title} (gone, not proof of fix)`);
+for (const c of diff.changed)
+  console.log(`  ~ ${c.title}: score ${c.scoreBefore} -> ${c.scoreAfter},` +
+    ` SLA ${c.slaStatusBefore} -> ${c.slaStatusAfter}, duplicates ${c.clusterSizeBefore} -> ${c.clusterSizeAfter}`);

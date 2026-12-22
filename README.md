@@ -18,7 +18,7 @@ bro it's the same bug. three tickets. and people still argue severity. nobody wr
 
 i do android security stuff. finding bug is ok. triage is the annoying part. so i built this for Codegeist 2026. Apps for Software Teams. also going for Atlassian MCP bonus.
 
-8 MCP tools. Rovo agent call them inside Jira. score report. check duplicate. do CVSS. draft jira issue.
+9 MCP tools. Rovo agent call them inside Jira. score report. check duplicate. do CVSS. draft jira issue.
 
 scoring is rules. i wrote them. not LLM. same report, same score, every time. and it tells you why. which factor push score up, which push down. you disagree? fine. at least you see why.
 
@@ -45,7 +45,7 @@ queue: #1 96 > #2 78 > #4 50 > #0 35 > #3 35  (Critical 1, High 1, Medium 1, Low
 
 ## tools
 
-Forge `rovo:mcp` module. 8 tools.
+Forge `rovo:mcp` module. 9 tools.
 
 | Tool | what it do |
 |---|---|
@@ -57,6 +57,7 @@ Forge `rovo:mcp` module. 8 tools.
 | `export-cvss` | CVSS 3.1 or 4.0. derive metrics from triage fields, with rationale. override any metric. or give it a vector, it scores it. version auto-detect |
 | `find-duplicates` | duplicate check. token similarity + bilingual zh/en concept similarity. shows shared terms/concepts. no embeddings |
 | `map-cwe` | CWE candidates + OWASP MASVS controls from component class and report keywords. rationale + confidence each. candidates, not verdict |
+| `compare-batches` | two batches in, trend out. added / gone / score+severity+SLA changes, matched after duplicate clustering so duplicates don't fake progress. same `id`/`jiraKey` matches even if retitled |
 
 score looks at: impact, exploitability, exported without permission, user interaction, privilege escalation, persistence, version spread.
 
@@ -102,13 +103,13 @@ but honest: set is synthetic. i authored it. regression benchmark. not held-out 
 no Atlassian account need. Node.js ≥ 20.
 
 ```bash
-npm test            # 101 unit tests. CVSS vectors, handlers, MCP smoke, dedupe eval, CLI, fuzz
-npm run demo        # 5 example reports, messy on purpose. score, dup check, queue, jira draft head
+npm test            # 114 unit tests. CVSS vectors, handlers, MCP smoke, dedupe eval, CLI, fuzz
+npm run demo        # 5 example reports, messy on purpose. score, dup check, queue, jira draft head, week-later compare
 npm run mcp:local   # stdio MCP server. point MCP client at it
 npm run eval:dedupe # precision/recall on 40 labelled pairs
 ```
 
-name thing: Forge/Rovo tools use hyphens. `score-vuln`. that's Forge action-key style. local MCP use underscores. `score_vuln`. normal MCP convention. same 8 tools. same functions. spelling different only.
+name thing: Forge/Rovo tools use hyphens. `score-vuln`. that's Forge action-key style. local MCP use underscores. `score_vuln`. normal MCP convention. same 9 tools. same functions. spelling different only.
 
 ## command line, for humans
 
@@ -120,6 +121,7 @@ node src/cli.js batch reports.json --as-of 2026-12-23 --format md
 node src/cli.js batch inbox.jsonl --format csv > queue.csv
 cat reports.json | node src/cli.js batch -
 node src/cli.js score one-report.json
+node src/cli.js batch this-week.json --compare last-week.json --format md
 ```
 
 json for scripts. md paste into weekly report. csv into spreadsheet.
@@ -129,6 +131,18 @@ one bad report in the batch? queue still prints, exit code 1, script notices.
 non-report junk in the array counts as dropped, same exit code, md says how many.
 `--as-of` is the date you judge SLA against. core never reads the clock
 itself. same input, same output, tomorrow too.
+
+`--compare` is the weekly-report one. this batch vs an earlier batch.
+added, gone, and the ones that moved: score delta, severity, SLA status,
+duplicate cluster size. matching happens after duplicate clustering,
+so a bug filed three times last week and once now is not "two fixed",
+net change counts unique bugs only. same `id`/`jiraKey` on both sides
+matches even if someone rewrote the title. no id? similarity decides,
+`--threshold` moves the line (default 0.4).
+`--as-of-before` / `--as-of-after` judge each side at its own date,
+so a bug quietly ageing from due-soon to overdue shows up as changed
+even when its score never moved.
+gone means not in the newer batch. not proof anyone fixed it. bro.
 
 ## Claude / Cursor, local MCP
 
@@ -175,7 +189,7 @@ then Jira: Ask Rovo → Create agent → Add tools → Connected apps → VulnTr
 
 ask same thing: *"Score this report: exported ContactsProvider, no permission guard, high impact, functional exploit."*
 
-version: `package.json` is 3.5.0 now, local build with `map-cwe` + CLI. deployed Forge version is still 3.2.1, 7-tool build, until next `forge deploy`. Forge assigns own deployment version every `forge deploy`. console may show newer number after redeploy, until package.json bump. `manifest.yml` tool surface is source of truth.
+version: `package.json` is 3.6.0 now, local build with `compare-batches` + CLI. deployed Forge version is still 3.2.1, 7-tool build, until next `forge deploy`. Forge assigns own deployment version every `forge deploy`. console may show newer number after redeploy, until package.json bump. `manifest.yml` tool surface is source of truth.
 
 ## limits, say it straight
 
@@ -192,7 +206,7 @@ Forge manifest inputs trimmed on purpose. more than 10 inputs, action rejected. 
 ## code layout
 
 ```
-manifest.yml        rovo:mcp module + 8 actions, write-only jira-work scope
+manifest.yml        rovo:mcp module + 9 actions, write-only jira-work scope
 src/index.js        Forge entry. wires real Jira create into handlers
 src/handlers.js     handler logic. JSON-string fallbacks, draft-vs-create gate
 src/lib/triage.js   pure core. scoring/CVSS/duplicate/remediation. no I/O

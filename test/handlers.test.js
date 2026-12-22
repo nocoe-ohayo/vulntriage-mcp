@@ -166,7 +166,8 @@ test("manifest: handlers exist and scoring inputs are complete", () => {
   const index = readFileSync(new URL("../src/index.js", import.meta.url), "utf8");
   for (const name of ["scoreVulnAction", "classifyComponentAction",
     "suggestRemediationAction", "generateJiraIssueAction", "triageBatchAction",
-    "exportCvssAction", "findDuplicatesAction"]) {
+    "exportCvssAction", "findDuplicatesAction", "mapCweAction",
+    "compareBatchesAction"]) {
     assert.ok(manifest.includes(`index.${name}`), `manifest missing ${name}`);
     assert.ok(index.includes(name), `index.js missing ${name}`);
   }

@@ -22,7 +22,7 @@ bro 这是同一个 bug。三个工单。而且人们还在吵严重程度。
 所以我给 Codegeist 2026 做了这个。Apps for Software Teams。
 也在冲 Atlassian MCP 奖。
 
-8 个 MCP 工具。Rovo agent 在 Jira 里调它们。给报告打分。
+9 个 MCP 工具。Rovo agent 在 Jira 里调它们。给报告打分。
 查重。算 CVSS。起草 jira issue。
 
 打分是规则。我写的。不是 LLM。同样的报告，同样的分，
@@ -42,7 +42,7 @@ impact 都没填。没事，默认值顶上，它会明说。
 
 ## 工具
 
-Forge `rovo:mcp` 模块。8 个工具。
+Forge `rovo:mcp` 模块。9 个工具。
 
 | 工具 | 它干啥 |
 |---|---|
@@ -54,6 +54,7 @@ Forge `rovo:mcp` 模块。8 个工具。
 | `export-cvss` | CVSS 3.1 或 4.0。从分诊字段推导指标，带理由。任何指标可覆盖。或者给它向量，它打分。版本自动认 |
 | `find-duplicates` | 查重。token 相似度 + 中英概念相似度。展示共享词/概念。没 embedding |
 | `map-cwe` | 按组件类和报告关键词给 CWE 候选 + OWASP MASVS，带理由和置信度。候选不是定论 |
+| `compare-batches` | 两批进，趋势出。新增/消失/分数+严重度+SLA 变化，先聚类去重再匹配，重复报告不许假装进展。同 `id`/`jiraKey` 改了标题也认 |
 
 分数看：impact、exploitability、导出没权限、用户交互、
 提权、持久化、版本扩散。
@@ -114,7 +115,7 @@ en–en、zh–zh、zh–en。难负例在里面。
 不需要 Atlassian 账号。Node.js ≥ 20。
 
 ```bash
-npm test            # 101 个单元测试。CVSS 向量、handler、MCP 冒烟、查重 eval、CLI、模糊输入
+npm test            # 114 个单元测试。CVSS 向量、handler、MCP 冒烟、查重 eval、CLI、模糊输入
 npm run demo        # 5 份示例报告，故意乱的。打分、查重、队列、jira 草稿头
 npm run mcp:local   # stdio MCP server。把 MCP 客户端指过来
 npm run eval:dedupe # 40 对标注的 precision/recall
@@ -122,7 +123,7 @@ npm run eval:dedupe # 40 对标注的 precision/recall
 
 命名那事：Forge/Rovo 工具用连字符。`score-vuln`。
 那是 Forge action-key 风格。本地 MCP 用下划线。`score_vuln`。
-正常 MCP 惯例。同样的 8 个工具。同样的函数。只是拼写不同。
+正常 MCP 惯例。同样的 9 个工具。同样的函数。只是拼写不同。
 
 ## 命令行，给人用的
 
@@ -134,6 +135,7 @@ node src/cli.js batch reports.json --as-of 2026-12-23 --format md
 node src/cli.js batch inbox.jsonl --format csv > queue.csv
 cat reports.json | node src/cli.js batch -
 node src/cli.js score one-report.json
+node src/cli.js batch this-week.json --compare last-week.json --format md
 ```
 
 json 给脚本。md 贴周报。csv 扔表格。
@@ -143,6 +145,16 @@ JSONL 也吃。一行一条，扫描器导出来就长这样。
 数组里混了非报告的垃圾算 dropped，同样退出码 1，md 里写明几条。
 `--as-of` 是你判 SLA 逾期用的日期。核心自己从不读时钟。
 同样的输入，明天跑还是同样的结果。
+
+`--compare` 是周报那个。这批跟早先一批比。新增、消失、
+还有动了的那些：分数差、严重度、SLA 状态、重复簇大小。
+匹配在聚类去重之后做，所以上周报了三份、这周一份的洞
+不叫"修了两个"，净变化只数唯一洞。两边同 `id`/`jiraKey`
+改了标题也认。没 id？靠相似度，`--threshold` 挪线
+（默认 0.4）。`--as-of-before` / `--as-of-after` 两边各按
+各的日期判 SLA，所以分数没动、但从 due-soon 悄悄老化到
+overdue 的洞也会出现在 changed 里。
+gone 是"新批里没了"。不是"有人修好了"的证据。bro。
 
 ## Claude / Cursor，本地 MCP
 
@@ -201,7 +213,7 @@ forge install --site <your-site>.atlassian.net --product Jira -e production
 
 问同样的事：*"Score this report: exported ContactsProvider, no permission guard, high impact, functional exploit."*
 
-版本：`package.json` 现在 3.5.0，本地版加了 `map-cwe` 和 CLI。线上 Forge 还是 3.2.1 的 7 工具版，下次 `forge deploy` 才上去。
+版本：`package.json` 现在 3.6.0，本地版加了 `compare-batches` 和 CLI。线上 Forge 还是 3.2.1 的 7 工具版，下次 `forge deploy` 才上去。
 跟部署的 Forge 版本走，7 工具构建。Forge 每次 `forge deploy`
 分配自己的部署版本号。重新部署后 console 可能显示更新的
 数字，直到 package.json 升。`manifest.yml` 的工具面是事实来源。
@@ -223,7 +235,7 @@ commit 历史里有。
 ## 代码布局
 
 ```
-manifest.yml        rovo:mcp 模块 + 8 个 action，只写 jira-work scope
+manifest.yml        rovo:mcp 模块 + 9 个 action，只写 jira-work scope
 src/index.js        Forge 入口。把真 Jira 创建接进 handler
 src/handlers.js     handler 逻辑。JSON 字符串回退、草稿 vs 创建闸门
 src/lib/triage.js   纯核心。打分/CVSS/查重/修复。没 I/O

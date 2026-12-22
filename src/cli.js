@@ -3,13 +3,15 @@
 // 一份 reports.json 进来，队列出去。json 给脚本，md 贴周报，
 // csv 扔表格。零依赖，node 直接跑。
 import { readFileSync } from "node:fs";
-import { scoreVuln, triageBatch } from "./lib/triage.js";
+import { scoreVuln, triageBatch, compareBatches } from "./lib/triage.js";
 
 const HELP = `vulntriage — score and rank Android vuln reports, locally
 
 usage:
   vulntriage batch <reports.json|reports.jsonl|-> [--as-of YYYY-MM-DD] [--format json|md|csv]
   vulntriage batch --example [--as-of YYYY-MM-DD] [--format json|md|csv]
+  vulntriage batch <after.json> --compare <before.json> [--format json|md|csv]
+             [--as-of-before YYYY-MM-DD] [--as-of-after YYYY-MM-DD] [--threshold 0.4]
   vulntriage score <report.json|-> [--as-of YYYY-MM-DD]
   vulntriage --help
 
@@ -17,6 +19,10 @@ reports.json is a JSON array of reports (or {"reports": [...]}).
 JSONL works too: one report object per line, a bad line only
 fails itself, the rest of the queue still comes out.
 --example runs the bundled demo reports, no file to hunt for.
+--compare diffs this batch against an earlier one: added / gone /
+score+SLA changes, matched after duplicate clustering, so a bug
+filed three times last week and once now is not "two fixed".
+gone only means not in the newer batch, not proof of a fix.
 - reads stdin. exit 0 ok, 1 bad input, 2 usage.
 `;
 
@@ -117,6 +123,69 @@ function batchCsv(r) {
   return [head.join(","), ...rows].join("\n") + "\n";
 }
 
+const signed = (n) => (n > 0 ? `+${n}` : `${n}`);
+function compareMd(r) {
+  const n = r.net;
+  const lines = [
+    `# batch compare: unique ${r.before.uniqueCount} -> ${r.after.uniqueCount} (net ${signed(n.uniqueDelta)}), ` +
+      `added ${n.added}, gone ${n.gone}, changed ${n.changed}, unchanged ${n.unchanged}`,
+    "",
+    `severity (unique): ${Object.entries(n.severityDelta).map(([k, v]) => `${k} ${signed(v)}`).join(", ")}` +
+      ` | SLA overdue ${signed(n.slaDelta.overdue)}, due soon ${signed(n.slaDelta.dueSoon)}, on track ${signed(n.slaDelta.onTrack)}` +
+      (r.before.avgScore !== null && r.after.avgScore !== null
+        ? ` | avg score ${r.before.avgScore} -> ${r.after.avgScore} (${signed(n.avgScoreDelta)})` : "") +
+      ((r.before.failed + r.after.failed) ? ` | failed ${r.before.failed}+${r.after.failed}` : "") +
+      ((r.before.dropped + r.after.dropped) ? ` | dropped ${r.before.dropped}+${r.after.dropped}` : ""),
+  ];
+  const briefTable = (title, rows) => {
+    if (!rows.length) return;
+    lines.push("", `## ${title} (${rows.length})`, "",
+      "| # | score | severity | SLA due | status | title |",
+      "|---|---|---|---|---|---|",
+      ...rows.map((q) => `| ${q.index} | ${q.score} | ${q.severity} | ${q.slaDue || "-"} | ${q.slaStatus || "-"} | ${mdCell(q.title)} |`));
+  };
+  briefTable("added", r.added);
+  briefTable("gone (not in newer batch, not proof of fix)", r.gone);
+  if (r.changed.length) {
+    lines.push("", `## changed (${r.changed.length})`, "",
+      "| before# | after# | score | severity | SLA status | duplicates | title |",
+      "|---|---|---|---|---|---|---|",
+      ...r.changed.map((c) => `| ${c.beforeIndex} | ${c.afterIndex} | ${c.scoreBefore} -> ${c.scoreAfter} (${signed(c.scoreDelta)}) | ` +
+        `${c.severityBefore} -> ${c.severityAfter} | ${c.slaStatusBefore || "-"} -> ${c.slaStatusAfter || "-"} | ` +
+        `${c.clusterSizeBefore} -> ${c.clusterSizeAfter} | ${mdCell(c.title)} |`));
+  }
+  if (!r.added.length && !r.gone.length && !r.changed.length)
+    lines.push("", "no changes. same unique bugs, same scores.");
+  const failed = [...r.before.errors.map(e => ["before", e]),
+    ...r.after.errors.map(e => ["after", e])];
+  if (failed.length) {
+    lines.push("", "failed to score:");
+    for (const [side, e] of failed) lines.push(`- ${side} #${e.index} ${mdCell(e.title)}: ${mdCell(e.error)}`);
+  }
+  return lines.join("\n") + "\n";
+}
+
+function compareCsv(r) {
+  const head = ["change", "beforeIndex", "afterIndex", "title", "scoreBefore",
+    "scoreAfter", "scoreDelta", "severityBefore", "severityAfter",
+    "slaStatusBefore", "slaStatusAfter", "clusterSizeBefore",
+    "clusterSizeAfter", "matchedBy", "similarity"];
+  const rows = [
+    ...r.added.map((q) => ["added", "", q.index, q.title, "", q.score, "",
+      "", q.severity, "", q.slaStatus || "", "", q.clusterSize, "", ""]),
+    ...r.gone.map((q) => ["gone", q.index, "", q.title, q.score, "", "",
+      q.severity, "", q.slaStatus || "", "", q.clusterSize, "", "", ""]),
+    ...r.changed.map((c) => ["changed", c.beforeIndex, c.afterIndex, c.title,
+      c.scoreBefore, c.scoreAfter, c.scoreDelta, c.severityBefore,
+      c.severityAfter, c.slaStatusBefore || "", c.slaStatusAfter || "",
+      c.clusterSizeBefore, c.clusterSizeAfter, c.matchedBy, c.similarity]),
+    ...r.unchanged.map((c) => ["unchanged", c.beforeIndex, c.afterIndex,
+      c.title, c.score, c.score, 0, c.severity, c.severity, "", "",
+      c.clusterSize, c.clusterSize, c.matchedBy, c.similarity]),
+  ];
+  return [head.join(","), ...rows.map((row) => row.map(csvCell).join(","))].join("\n") + "\n";
+}
+
 const [cmd, ...rest] = process.argv.slice(2);
 if (!cmd || cmd === "--help" || cmd === "-h" || cmd === "help") {
   process.stdout.write(HELP);
@@ -125,11 +194,16 @@ if (!cmd || cmd === "--help" || cmd === "-h" || cmd === "help") {
 if (cmd !== "batch" && cmd !== "score") fail(`unknown command: ${cmd}\n\n${HELP}`, 2);
 
 let file = null, asOf, format = "json", example = false;
+let compareFile = null, asOfBefore, asOfAfter, threshold;
 for (let i = 0; i < rest.length; i++) {
   const a = rest[i];
   if (a === "--as-of") asOf = rest[++i] ?? fail("--as-of needs a date", 2);
   else if (a === "--format") format = rest[++i] ?? fail("--format needs json|md|csv", 2);
   else if (a === "--example") example = true;
+  else if (a === "--compare") compareFile = rest[++i] ?? fail("--compare needs a before file", 2);
+  else if (a === "--as-of-before") asOfBefore = rest[++i] ?? fail("--as-of-before needs a date", 2);
+  else if (a === "--as-of-after") asOfAfter = rest[++i] ?? fail("--as-of-after needs a date", 2);
+  else if (a === "--threshold") threshold = rest[++i] ?? fail("--threshold needs a number 0-1", 2);
   else if (a.startsWith("--")) fail(`unknown option: ${a}`, 2);
   else if (!file) file = a;
   else fail(`unexpected argument: ${a}`, 2);
@@ -140,6 +214,13 @@ if (!file && !example)
   fail(`${cmd} needs a file (or - for stdin${cmd === "batch" ? ", or --example" : ""})`, 2);
 if (!["json", "md", "csv"].includes(format)) fail(`invalid --format: ${format} (json|md|csv)`, 2);
 if (cmd === "score" && format !== "json") fail("score only outputs json", 2);
+if (compareFile && cmd !== "batch") fail("--compare only works with batch", 2);
+if (!compareFile && (asOfBefore || asOfAfter || threshold !== undefined))
+  fail("--as-of-before/--as-of-after/--threshold need --compare", 2);
+if (threshold !== undefined && !Number.isFinite(Number(threshold)))
+  fail(`invalid --threshold: ${threshold} (number 0-1)`, 2);
+if (file === "-" && compareFile === "-")
+  fail("stdin can only feed one side of --compare, put the other in a file", 2);
 
 // --example 就是 demo 那 5 份乱报告。第一次用的人不用先找文件、
 // 不用自己编数据，跑一遍就知道队列长啥样。
@@ -154,11 +235,55 @@ try {
     const out = scoreVuln(asOf && data.asOf === undefined ? { ...data, asOf } : data);
     process.stdout.write(JSON.stringify(out, null, 2) + "\n");
   } else {
-    const reports = Array.isArray(data) ? data : data?.reports;
-    if (!Array.isArray(reports))
-      fail("batch input must be a JSON array, {\"reports\": [...]}, or JSONL " +
-        "(one report object per line; name it .jsonl if it has just one line). " +
-        "single report? use: vulntriage score <file>");
+    const reportsOf = (d, what) => {
+      const reports = Array.isArray(d) ? d : d?.reports;
+      if (!Array.isArray(reports))
+        fail(`${what} input must be a JSON array, {"reports": [...]}, or JSONL ` +
+          "(one report object per line; name it .jsonl if it has just one line). " +
+          "single report? use: vulntriage score <file>");
+      return reports;
+    };
+    const reports = reportsOf(data, "batch");
+    if (compareFile) {
+      // 主文件是 after（这周），--compare 指的是 before（上周）。
+      // 两边都可以是 JSONL，行号映射跟 batch 一样：added/afterIndex
+      // 指 after 文件的行，gone/beforeIndex 指 before 文件的行。
+      const beforeInput = readInput(compareFile);
+      const out = compareBatches({ before: reportsOf(beforeInput.data, "--compare"),
+        after: reports, ...(asOf ? { asOf } : {}),
+        ...(asOfBefore ? { asOfBefore } : {}),
+        ...(asOfAfter ? { asOfAfter } : {}),
+        ...(threshold !== undefined ? { threshold: Number(threshold) } : {}) });
+      const remapSide = (side, inp) => {
+        if (!inp.indexMap) return;
+        const remap = (i) => inp.indexMap[i] ?? i;
+        for (const e of side.errors) e.index = remap(e.index);
+        side.errors = [...side.errors, ...inp.lineErrors]
+          .sort((a, b) => a.index - b.index);
+        side.failed = side.errors.length;
+      };
+      remapSide(out.before, beforeInput);
+      remapSide(out.after, input);
+      const rb = (i) => beforeInput.indexMap?.[i] ?? i;
+      const ra = (i) => indexMap?.[i] ?? i;
+      for (const q of out.added) { q.index = ra(q.index); q.members = q.members.map(ra); }
+      for (const q of out.gone) { q.index = rb(q.index); q.members = q.members.map(rb); }
+      for (const c of [...out.changed, ...out.unchanged]) {
+        c.beforeIndex = rb(c.beforeIndex); c.afterIndex = ra(c.afterIndex);
+      }
+      if (beforeInput.indexMap || indexMap)
+        out.inputFormats = { before: beforeInput.indexMap ? "jsonl" : "json",
+          after: indexMap ? "jsonl" : "json" };
+      process.stdout.write(format === "md" ? compareMd(out)
+        : format === "csv" ? compareCsv(out)
+        : JSON.stringify(out, null, 2) + "\n");
+      const failed = out.before.failed + out.after.failed;
+      const dropped = out.before.dropped + out.after.dropped;
+      if (format === "csv" && (failed || dropped))
+        process.stderr.write(`vulntriage: ${failed} report(s) failed to score, ` +
+          `${dropped} non-report entries dropped (rerun with --format json for details)\n`);
+      if (failed || dropped) process.exit(1);
+    } else {
     const out = triageBatch({ reports, ...(asOf ? { asOf } : {}) });
     if (indexMap) {
       // JSONL 时 index 要指回原文件行号，不然报错说 #1 你回去找不到。
@@ -185,6 +310,7 @@ try {
     // 有条目没打上分（或压根不是报告被丢了），退出码给 1，
     // 脚本能感知。输出照常给。
     if (out.failed || out.dropped) process.exit(1);
+    }
   }
 } catch (e) {
   fail(String(e?.message || e));

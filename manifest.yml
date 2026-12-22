@@ -11,6 +11,7 @@ modules:
         - export-cvss
         - find-duplicates
         - map-cwe
+        - compare-batches
   action:
     - key: score-vuln
       name: Score Android vulnerability
@@ -163,6 +164,22 @@ modules:
         component: { title: Component, type: string, required: false, description: "Android component name, e.g. com.example.InstallService" }
         componentType: { title: Component type, type: string, required: false, description: "Component type: activity, service, receiver or provider" }
         flags: { title: "Flags (exported,guarded,no-ui,ui,privesc,persistent)", type: string, required: false, description: "Comma flags: exported, guarded, no-ui, ui, privesc, persistent" }
+    - key: compare-batches
+      name: Compare two report batches
+      function: compareFn
+      actionVerb: GET
+      description: >
+        Trend diff between two batches (e.g. last week vs this week):
+        added, gone, score/severity/SLA changes, matched after duplicate
+        clustering so duplicate reports do not move the unique total.
+        Same id/key matches even if the title was rewritten.
+      inputs:
+        before: { title: Before reports JSON array as string, type: string, required: true, description: "JSON array of the earlier batch as a string" }
+        after: { title: After reports JSON array as string, type: string, required: true, description: "JSON array of the later batch as a string" }
+        asOf: { title: As-of date (ISO, both batches), type: string, required: false, description: "ISO date to judge SLA status against for both batches" }
+        asOfBefore: { title: As-of date for before (ISO), type: string, required: false, description: "ISO date for the before batch, overrides asOf; lets SLA ageing show" }
+        asOfAfter: { title: As-of date for after (ISO), type: string, required: false, description: "ISO date for the after batch, overrides asOf" }
+        threshold: { title: Match similarity threshold 0-1, type: number, required: false, description: "Similarity needed to call two reports the same bug, default 0.4" }
   function:
     - key: scoreVulnFn
       handler: index.scoreVulnAction
@@ -180,6 +197,8 @@ modules:
       handler: index.findDuplicatesAction
     - key: cweFn
       handler: index.mapCweAction
+    - key: compareFn
+      handler: index.compareBatchesAction
 permissions:
   # 只建单、从不读单，write 就够了（以前还带 read，权限过宽）
   scopes:
