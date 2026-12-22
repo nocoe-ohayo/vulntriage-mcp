@@ -21,6 +21,7 @@ modules:
         - export-report
         - exception-register
         - trend-report
+        - triage-quality
   action:
     - key: score-vuln
       name: Score Android vulnerability
@@ -324,6 +325,21 @@ modules:
       inputs:
         snapshots: { title: Snapshots JSON array as string, type: string, required: true, description: "JSON array of {label, asOf, reports} oldest first, as a string" }
         threshold: { title: Match similarity threshold 0-1, type: number, required: false, description: "Similarity needed to call two reports the same bug across snapshots, default 0.4" }
+    - key: triage-quality
+      name: Report quality check and bounce-back
+      function: qualityFn
+      actionVerb: GET
+      description: >
+        Score how triageable each report is as written (0-100):
+        specific title, summary depth, reproduction/evidence
+        signal, named component, valid impact/exploitability,
+        reachability fields, dates and version range. Below the
+        ready line it drafts the bounce-back message asking for
+        exactly what is missing. Measures completeness, not
+        whether the bug is real; never auto-close on it.
+      inputs:
+        reports: { title: Reports JSON array as string, type: string, required: true, description: "JSON array of reports as a string" }
+        minReadyScore: { title: Ready threshold 0-100, type: number, required: false, description: "Quality score at or above which a report counts as ready, default 70" }
   function:
     - key: scoreVulnFn
       handler: index.scoreVulnAction
@@ -361,6 +377,8 @@ modules:
       handler: index.exceptionRegisterAction
     - key: trendFn
       handler: index.trendReportAction
+    - key: qualityFn
+      handler: index.triageQualityAction
 permissions:
   # 只建单、从不读单，write 就够了（以前还带 read，权限过宽）
   scopes:

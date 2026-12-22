@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // 本地 stdio 版 MCP，没有 Atlassian 站点也能试。
-// 工具列表跟 manifest 里那 18 个保持一致，加工具记得两边都加。
-import { scoreVuln, classifyComponent, suggestRemediation, generateJiraIssue, triageBatch, exportCvss, findDuplicates, mapCwe, compareBatches, importSarif, exportSarif, importCsv, exportJiraCsv, routeOwners, planFixSprint, exportReport, exceptionRegister, trendReport, VERSION } from "./lib/triage.js";
+// 工具列表跟 manifest 里那 19 个保持一致，加工具记得两边都加。
+import { scoreVuln, classifyComponent, suggestRemediation, generateJiraIssue, triageBatch, exportCvss, findDuplicates, mapCwe, compareBatches, importSarif, exportSarif, importCsv, exportJiraCsv, routeOwners, planFixSprint, exportReport, exceptionRegister, trendReport, triageQuality, VERSION } from "./lib/triage.js";
 
 // inputSchema 以前是空 object，客户端根本不知道该传什么。
 // 字段跟 manifest 的 inputs 对齐，枚举写进 schema 让客户端先拦一层。
@@ -176,6 +176,15 @@ const TOOLS = {
       threshold: { type: "number", minimum: 0, maximum: 1,
         description: "Match similarity threshold, default 0.4" } },
       ["snapshots"]) },
+  triage_quality: { fn: triageQuality, required: ["reports"],
+    description: "Score how triageable each report is as written (title/summary/repro/component/valid fields), worst first, with a ready-made bounce-back message listing exactly what to ask for. Completeness, not whether the bug is real",
+    inputSchema: schema({
+      reports: { anyOf: [
+        { type: "array", maxItems: 100, items: { type: "object", properties: reportProps } },
+        { type: "string", description: "JSON array as string (same as Forge action)" }] },
+      minReadyScore: { type: "number", minimum: 0, maximum: 100,
+        description: "Ready threshold, default 70" } },
+      ["reports"]) },
 };
 // 字符串形式的 reports/candidates/report 跟 Forge handler 一样兜底解析。
 // 解析失败就报错，别静默空批（跟 handler 那边一个口径）。
@@ -189,7 +198,7 @@ function normalizeArgs(name, args) {
       : a[key] && typeof a[key] === "object" && !Array.isArray(a[key]);
     if (!ok) throw new Error(`${key} must be a JSON ${kind}`);
   };
-  if (["triage_batch", "export_sarif", "export_jira_csv", "route_owners", "plan_fix_sprint", "export_report", "exception_register"].includes(name)) parse("reports", "array");
+  if (["triage_batch", "export_sarif", "export_jira_csv", "route_owners", "plan_fix_sprint", "export_report", "exception_register", "triage_quality"].includes(name)) parse("reports", "array");
   if (name === "route_owners") parse("owners", "object");
   if (name === "exception_register") parse("exceptions", "array");
   if (name === "trend_report") parse("snapshots", "array");

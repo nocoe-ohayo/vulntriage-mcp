@@ -10,7 +10,7 @@ const EXPLOITABILITY = { theoretical: 0.3, poc: 0.6, functional: 0.85, weaponize
 export const MAX_BATCH = 100;
 // SARIF driver / MCP serverInfo 报的版本，跟 package.json 一起 bump，
 // test 里盯着两边对齐，别只改一边。
-export const VERSION = "3.12.0";
+export const VERSION = "3.13.0";
 const MAX_OUT = 50; // pairs/matches 最多回 50 条，100 条全同就是 4950 对，全塞回去 agent 上下文先爆了
 const MAX_TITLE = 255;      // Jira summary 上限就是 255
 const MAX_SUMMARY = 5000;   // description 里 summary 段的截断
@@ -2751,4 +2751,180 @@ export function trendReport(rawInput = {}) {
       "gone = not in the later snapshot, not proof of a fix. direction is " +
       "four named signals voting (unique/overdue/avgScore/181+ bucket), " +
       "not a forecast" };
+}
+
+// ---- 3.13: 报告质量 ----
+// 一半 triage 时间花在追问上：哪个组件、能不能复现、影响
+// 多大。score-vuln 的 completeness 只数关键字段缺没缺，这里
+// 把整份报告能打多少分摆明：标题具体不具体、摘要够不够长、
+// 有没有复现/证据信号、字段齐不齐、枚举值写没写错。低于
+// 线的直接生成打回话术，缺啥问啥，复制就能发。说清楚：
+// 这分量的是"写得够不够 triage"，不是"洞真不真"，短报告
+// 照样可能是 Critical，不许拿它自动关单。
+const VAGUE_TITLES = new Set(["bug", "issue", "vuln", "vulnerability",
+  "security issue", "security bug", "problem", "漏洞", "安全漏洞",
+  "有个漏洞", "问题", "test", "asdf"]);
+const REPRO_SIGNAL = /poc|proof.of.concept|repro|steps to|复现|重现|步骤|adb |logcat|screenshot|截图|录屏|视频|attachment|附件|payload|request:|response:/i;
+export function triageQuality(rawInput = {}) {
+  const input = asObject(rawInput);
+  if (input.reports === undefined || input.reports === null)
+    throw new Error("triage-quality: missing required field: reports");
+  const minReadyScore = hasField(input, "minReadyScore")
+    ? parseCount(input.minReadyScore, "minReadyScore") : 70;
+  if (minReadyScore > 100)
+    throw new Error(`invalid minReadyScore: ${echo(input.minReadyScore)} (expected 0-100)`);
+  const { items, dropped } = cleanReports(input.reports);
+  const results = items.map(({ report: raw, index }) => {
+    const issues = [];
+    const ask = (field, problem, question) =>
+      issues.push({ field, problem, ask: question });
+    let report;
+    try { report = expandFlags(raw); }
+    catch (e) {
+      report = { ...raw };
+      ask("flags", String(e?.message || e),
+        "fix the flags value (exported,guarded,no-ui,ui,privesc,persistent)");
+    }
+    const checks = {};
+    const title = typeof report.title === "string" ? report.title.trim() : "";
+    if (!title) {
+      checks.title = 0;
+      ask("title", "no title", "a title naming the component and the effect, e.g. \"exported ContactsProvider leaks contacts\"");
+    } else if (VAGUE_TITLES.has(title.toLowerCase()) || title.length < 12) {
+      checks.title = 5;
+      ask("title", "title too vague to triage from",
+        "a more specific title: which component, what can an attacker do");
+    } else checks.title = 15;
+    const summary = typeof report.summary === "string"
+      ? report.summary.trim() : "";
+    if (summary.length >= 80) checks.summary = 20;
+    else if (summary.length >= 30) {
+      checks.summary = 12;
+      ask("summary", "summary is thin",
+        "a few more lines: preconditions, what you observed, what you expected");
+    } else if (summary.length) {
+      checks.summary = 5;
+      ask("summary", "summary too short to judge impact",
+        "what happens, who can trigger it, and what they get out of it");
+    } else {
+      checks.summary = 0;
+      ask("summary", "no summary",
+        "what happens, who can trigger it, and what they get out of it");
+    }
+    if (REPRO_SIGNAL.test(`${title} ${summary}`)) checks.repro = 10;
+    else {
+      checks.repro = 0;
+      ask("repro", "no reproduction steps or evidence mentioned",
+        "reproduction steps, a PoC, or evidence (logcat, screenshot, recording)");
+    }
+    if (typeof report.component === "string" && report.component.trim())
+      checks.component = 15;
+    else if (typeof report.componentType === "string" &&
+        report.componentType.trim()) {
+      checks.component = 7;
+      ask("component", "component type given but not the component",
+        "the exact component name (package + class) if you have it");
+    } else {
+      checks.component = 0;
+      ask("component", "no component named",
+        "which component is affected (package + class, or the screen/flow)");
+    }
+    const enumCheck = (field, table, points, question) => {
+      if (!hasField(report, field)) {
+        checks[field] = 0;
+        ask(field, `${field} not stated`, question);
+        return;
+      }
+      try {
+        enumValue(table, report[field], null, field);
+        checks[field] = points;
+      } catch {
+        checks[field] = 0;
+        ask(field, `invalid ${field}: ${echo(report[field])}`,
+          `${field} as one of ${Object.keys(table).join("/")}`);
+      }
+    };
+    enumCheck("impact", IMPACT, 10,
+      "impact if exploited (none/low/medium/high/critical) and what data or action it exposes");
+    enumCheck("exploitability", EXPLOITABILITY, 10,
+      "exploitability (theoretical/poc/functional/weaponized): do you have a working PoC");
+    // 可达性四件套：exported/守卫/UI/提权，打分和 CVSS 都靠它，
+    // 缺一个就有一处在吃默认值。布尔写错（"yes" 这种）也点名。
+    const reachFields = ["exported", "permissionGuard",
+      "requiresUserInteraction", "privilegeEscalation"];
+    let reachGiven = 0;
+    for (const f of reachFields) {
+      if (!hasField(report, f)) continue;
+      try { parseBool(report[f], f); reachGiven++; }
+      catch {
+        ask(f, `invalid ${f}: ${echo(JSON.stringify(report[f]))}`,
+          `${f} as true or false`);
+      }
+    }
+    checks.reachability = reachGiven * 2.5;
+    if (reachGiven < reachFields.length)
+      ask("reachability",
+        `only ${reachGiven}/4 reachability fields stated`,
+        "is the component exported, permission-guarded, does it need user interaction, does it escalate privilege");
+    if (hasField(report, "reportedAt")) {
+      try { parseIsoDate(report.reportedAt, "reportedAt"); checks.reportedAt = 5; }
+      catch {
+        checks.reportedAt = 0;
+        ask("reportedAt", `invalid reportedAt: ${echo(report.reportedAt)}`,
+          "the report date as an ISO date, e.g. 2026-12-23");
+      }
+    } else {
+      checks.reportedAt = 0;
+      ask("reportedAt", "no reportedAt, SLA clock cannot start",
+        "when this was first reported (ISO date)");
+    }
+    if (hasField(report, "affectedVersions")) {
+      try { parseCount(report.affectedVersions, "affectedVersions");
+        checks.affectedVersions = 5; }
+      catch {
+        checks.affectedVersions = 0;
+        ask("affectedVersions",
+          `invalid affectedVersions: ${echo(report.affectedVersions)}`,
+          "how many versions are affected, as a number");
+      }
+    } else {
+      checks.affectedVersions = 0;
+      ask("affectedVersions", "affected version range not stated",
+        "which versions you tested / believe are affected");
+    }
+    const qualityScore = Math.round(
+      Object.values(checks).reduce((a, b) => a + b, 0));
+    const grade = qualityScore >= 85 ? "A" : qualityScore >= 70 ? "B"
+      : qualityScore >= 45 ? "C" : "D";
+    const verdict = qualityScore >= minReadyScore ? "ready"
+      : qualityScore >= 45 ? "needs-info" : "not-ready";
+    const shownTitle = truncate(title, MAX_TITLE) || "(untitled)";
+    return { index, title: shownTitle, qualityScore, grade, verdict,
+      checks, missing: [...new Set(issues.map(i => i.field))], issues,
+      bounceBack: verdict === "ready" ? null :
+        `thanks for the report. before we can triage "${shownTitle}" ` +
+        `properly, can you add:\n` +
+        issues.map(i => `- ${i.ask}`).join("\n") };
+  });
+  results.sort((a, b) => a.qualityScore - b.qualityScore ||
+    a.index - b.index);
+  const missingTally = {};
+  for (const r of results)
+    for (const f of r.missing)
+      missingTally[f] = (missingTally[f] || 0) + 1;
+  return { minReadyScore, count: results.length, dropped,
+    avgQuality: results.length
+      ? Math.round(results.reduce((a, r) => a + r.qualityScore, 0) /
+          results.length * 10) / 10 : null,
+    ready: results.filter(r => r.verdict === "ready").length,
+    needsInfo: results.filter(r => r.verdict === "needs-info").length,
+    notReady: results.filter(r => r.verdict === "not-ready").length,
+    missingTally: Object.entries(missingTally)
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([field, n]) => ({ field, count: n })),
+    results,
+    note: "quality measures whether a report can be triaged as written " +
+      "(specific title, summary, repro/evidence, component, valid fields), " +
+      "not whether the bug is real. a short report can still be Critical; " +
+      "do not auto-close on this score" };
 }

@@ -18,7 +18,7 @@ bro it's the same bug. three tickets. and people still argue severity. nobody wr
 
 i do android security stuff. finding bug is ok. triage is the annoying part. so i built this for Codegeist 2026. Apps for Software Teams. also going for Atlassian MCP bonus.
 
-18 MCP tools. Rovo agent call them inside Jira. score report. check duplicate. do CVSS. draft jira issue.
+19 MCP tools. Rovo agent call them inside Jira. score report. check duplicate. do CVSS. draft jira issue.
 
 scoring is rules. i wrote them. not LLM. same report, same score, every time. and it tells you why. which factor push score up, which push down. you disagree? fine. at least you see why.
 
@@ -45,7 +45,7 @@ queue: #1 96 > #2 78 > #4 50 > #0 35 > #3 35  (Critical 1, High 1, Medium 1, Low
 
 ## tools
 
-Forge `rovo:mcp` module. 18 tools.
+Forge `rovo:mcp` module. 19 tools.
 
 | Tool | what it do |
 |---|---|
@@ -67,6 +67,7 @@ Forge `rovo:mcp` module. 18 tools.
 | `export-report` | batch in, markdown triage report out, paste into Confluence / Jira comment. severity + SLA summary, unique queue top 20, duplicate clusters, which fields keep going missing. no date invented, pass `asOf` to stamp it |
 | `exception-register` | batch + risk-acceptance register in, expiry check out. which unique reports a signed acceptance covers, what expires within `warnDays` (default 30), what already expired and is back in the queue. reminders name the approver. match by `reportId`/`jiraKey`/exact title, never fuzzy. `asOf` required, no clock reading. approves nothing, just does the bookkeeping |
 | `trend-report` | 2–12 dated snapshots in, trend out. unique/severity/SLA/ageing buckets (0–7/8–30/31–90/91–180/181+ days) per snapshot, added/gone/changed per step and first-to-last, oldest reports in the latest snapshot named. direction call from four named signals, not a forecast. duplicates clustered before counting, each snapshot judged at its own `asOf` |
+| `triage-quality` | batch in, report-quality scores out. specific title, summary depth, repro/evidence signal, named component, valid impact/exploitability, reachability fields, date, version range: 0–100, worst first. below the ready line (`minReadyScore`, default 70) it drafts the bounce-back asking for exactly what is missing. completeness only, not whether the bug is real, never auto-close on it |
 
 score looks at: impact, exploitability, exported without permission, user interaction, privilege escalation, persistence, version spread.
 
@@ -112,13 +113,13 @@ but honest: set is synthetic. i authored it. regression benchmark. not held-out 
 no Atlassian account need. Node.js ≥ 20.
 
 ```bash
-npm test            # 187 unit tests. CVSS vectors, handlers, MCP smoke, dedupe eval, CLI, fuzz
+npm test            # 195 unit tests. CVSS vectors, handlers, MCP smoke, dedupe eval, CLI, fuzz
 npm run demo        # 5 example reports, messy on purpose. score, dup check, queue, jira draft head, week-later compare, sarif import + export
 npm run mcp:local   # stdio MCP server. point MCP client at it
 npm run eval:dedupe # precision/recall on 40 labelled pairs
 ```
 
-name thing: Forge/Rovo tools use hyphens. `score-vuln`. that's Forge action-key style. local MCP use underscores. `score_vuln`. normal MCP convention. same 18 tools. same functions. spelling different only.
+name thing: Forge/Rovo tools use hyphens. `score-vuln`. that's Forge action-key style. local MCP use underscores. `score_vuln`. normal MCP convention. same 19 tools. same functions. spelling different only.
 
 ## command line, for humans
 
@@ -141,6 +142,7 @@ node src/cli.js batch reports.json --capacity 13 --as-of 2026-12-23 --format md
 node src/cli.js batch reports.json --format report --as-of 2026-12-23 > weekly.md
 node src/cli.js batch reports.json --exceptions exceptions.json --as-of 2026-12-23 --format md
 node src/cli.js trend snapshots.json --format md
+node src/cli.js batch reports.json --quality --format md
 ```
 
 json for scripts. md paste into weekly report. csv into spreadsheet.
@@ -271,7 +273,7 @@ then Jira: Ask Rovo → Create agent → Add tools → Connected apps → VulnTr
 
 ask same thing: *"Score this report: exported ContactsProvider, no permission guard, high impact, functional exploit."*
 
-version: `package.json` is 3.12.0 now, local build with 18 tools (latest: `trend-report`) + CLI. deployed Forge version is still 3.2.1, 7-tool build, until next `forge deploy`. Forge assigns own deployment version every `forge deploy`. console may show newer number after redeploy, until package.json bump. `manifest.yml` tool surface is source of truth.
+version: `package.json` is 3.13.0 now, local build with 19 tools (latest: `triage-quality`) + CLI. deployed Forge version is still 3.2.1, 7-tool build, until next `forge deploy`. Forge assigns own deployment version every `forge deploy`. console may show newer number after redeploy, until package.json bump. `manifest.yml` tool surface is source of truth.
 
 ## limits, say it straight
 
@@ -288,7 +290,7 @@ Forge manifest inputs trimmed on purpose. more than 10 inputs, action rejected. 
 ## code layout
 
 ```
-manifest.yml        rovo:mcp module + 18 actions, write-only jira-work scope
+manifest.yml        rovo:mcp module + 19 actions, write-only jira-work scope
 src/index.js        Forge entry. wires real Jira create into handlers
 src/handlers.js     handler logic. JSON-string fallbacks, draft-vs-create gate
 src/lib/triage.js   pure core. scoring/CVSS/duplicate/remediation. no I/O

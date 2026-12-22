@@ -3,13 +3,13 @@
 // 一份 reports.json 进来，队列出去。json 给脚本，md 贴周报，
 // csv 扔表格。零依赖，node 直接跑。
 import { readFileSync } from "node:fs";
-import { scoreVuln, triageBatch, compareBatches, importSarif, exportSarif, importCsv, exportJiraCsv, routeOwners, planFixSprint, exportReport, exceptionRegister, trendReport } from "./lib/triage.js";
+import { scoreVuln, triageBatch, compareBatches, importSarif, exportSarif, importCsv, exportJiraCsv, routeOwners, planFixSprint, exportReport, exceptionRegister, trendReport, triageQuality } from "./lib/triage.js";
 
 const HELP = `vulntriage — score and rank Android vuln reports, locally
 
 usage:
   vulntriage batch <reports.json|reports.jsonl|results.sarif|export.csv|-> [--as-of YYYY-MM-DD] [--format json|md|csv|sarif|jira-csv|report]
-             [--owners owners.json] [--capacity N] [--exceptions exceptions.json --as-of YYYY-MM-DD]
+             [--owners owners.json] [--capacity N] [--exceptions exceptions.json --as-of YYYY-MM-DD] [--quality]
   vulntriage batch --example [--as-of YYYY-MM-DD] [--format json|md|csv|sarif]
   vulntriage batch <after.json> --compare <before.json> [--format json|md|csv]
              [--as-of-before YYYY-MM-DD] [--as-of-after YYYY-MM-DD] [--threshold 0.4]
@@ -50,6 +50,8 @@ in the log properties, exit 1, but the log still prints.
 register ([{reportId|jiraKey|title, approvedBy, reason,
 expiresAt}]) against the batch at --as-of: covered reports,
 expiring acceptances, expired ones back in the queue.
+--quality scores how triageable each report is as written
+and drafts the bounce-back asking for what is missing.
 --owners owners.json assigns each unique report by component
 class ({"installer-ota":"alice","default":["bob","carol"]}),
 pools split by load. --capacity N plans the sprint: overdue
@@ -323,6 +325,18 @@ function trendMd(r) {
   return lines.join("\n") + "\n";
 }
 
+function qualityMd(r) {
+  const lines = [`# report quality: avg ${r.avgQuality ?? "-"}, ${r.ready} ready, ` +
+    `${r.needsInfo} needs-info, ${r.notReady} not-ready (ready line ${r.minReadyScore})`, "",
+    "| # | Quality | Grade | Verdict | Missing | Title |",
+    "|---|---|---|---|---|---|",
+    ...r.results.map(x => `| ${x.index} | ${x.qualityScore} | ${x.grade} | ${x.verdict} | ` +
+      `${mdCell(x.missing.join(", ") || "-")} | ${mdCell(x.title)} |`)];
+  for (const x of r.results.filter(x => x.bounceBack))
+    lines.push("", `## bounce-back for #${x.index}`, "", x.bounceBack);
+  return lines.join("\n") + "\n";
+}
+
 const [cmd, ...rest] = process.argv.slice(2);
 if (!cmd || cmd === "--help" || cmd === "-h" || cmd === "help") {
   process.stdout.write(HELP);
@@ -333,7 +347,7 @@ if (cmd !== "batch" && cmd !== "score" && cmd !== "trend") fail(`unknown command
 let file = null, asOf, format = "json", example = false;
 let compareFile = null, asOfBefore, asOfAfter, threshold, includeSuppressed = false;
 let keepDuplicates = false, includeClosed = false, projectKey;
-let ownersFile = null, capacity, exceptionsFile = null;
+let ownersFile = null, capacity, exceptionsFile = null, quality = false;
 for (let i = 0; i < rest.length; i++) {
   const a = rest[i];
   if (a === "--as-of") asOf = rest[++i] ?? fail("--as-of needs a date", 2);
@@ -350,6 +364,7 @@ for (let i = 0; i < rest.length; i++) {
   else if (a === "--owners") ownersFile = rest[++i] ?? fail("--owners needs an owners.json file", 2);
   else if (a === "--capacity") capacity = rest[++i] ?? fail("--capacity needs effort points", 2);
   else if (a === "--exceptions") exceptionsFile = rest[++i] ?? fail("--exceptions needs an exceptions.json file", 2);
+  else if (a === "--quality") quality = true;
   else if (a.startsWith("--")) fail(`unknown option: ${a}`, 2);
   else if (!file) file = a;
   else fail(`unexpected argument: ${a}`, 2);
@@ -367,7 +382,7 @@ if (cmd === "trend" && asOf)
   fail("trend snapshots carry their own asOf each, drop --as-of", 2);
 if (compareFile && cmd !== "batch") fail("--compare only works with batch", 2);
 if (includeSuppressed && cmd !== "batch") fail("--include-suppressed only works with batch (SARIF input)", 2);
-if ((format === "sarif" || format === "jira-csv" || format === "report" || ownersFile || capacity !== undefined || exceptionsFile) && compareFile)
+if ((format === "sarif" || format === "jira-csv" || format === "report" || ownersFile || capacity !== undefined || exceptionsFile || quality) && compareFile)
   fail(`--format ${format} exports one batch, --compare diffs two: drop one`, 2);
 if (keepDuplicates && format !== "sarif" && format !== "jira-csv")
   fail("--keep-duplicates only applies to --format sarif/jira-csv", 2);
@@ -375,12 +390,14 @@ if (includeClosed && cmd !== "batch")
   fail("--include-closed only works with batch (CSV input)", 2);
 if (projectKey && format !== "jira-csv")
   fail("--project-key only applies to --format jira-csv", 2);
-if ((ownersFile || capacity !== undefined || exceptionsFile) && cmd !== "batch")
-  fail("--owners/--capacity/--exceptions only work with batch", 2);
-if ([ownersFile, capacity !== undefined, exceptionsFile].filter(Boolean).length > 1)
-  fail("--owners assigns, --capacity plans, --exceptions checks the register: one at a time", 2);
-if ((ownersFile || capacity !== undefined || exceptionsFile) && !["json", "md"].includes(format))
-  fail("--owners/--capacity/--exceptions output json or md", 2);
+if ((ownersFile || capacity !== undefined || exceptionsFile || quality) && cmd !== "batch")
+  fail("--owners/--capacity/--exceptions/--quality only work with batch", 2);
+if ([ownersFile, capacity !== undefined, exceptionsFile, quality].filter(Boolean).length > 1)
+  fail("--owners assigns, --capacity plans, --exceptions checks the register, --quality grades reports: one at a time", 2);
+if (quality && format === "report")
+  fail("--quality grades reports, --format report writes the weekly: drop one", 2);
+if ((ownersFile || capacity !== undefined || exceptionsFile || quality) && !["json", "md"].includes(format))
+  fail("--owners/--capacity/--exceptions/--quality output json or md", 2);
 if (exceptionsFile && !asOf)
   fail("--exceptions needs --as-of YYYY-MM-DD (expiry is judged against a date you pass, not the clock)", 2);
 if (capacity !== undefined && !(Number(capacity) > 0))
@@ -515,7 +532,7 @@ try {
       fail("--include-suppressed only applies to SARIF input", 2);
     if (includeClosed && !afterSide.csv)
       fail("--include-closed only applies to CSV input", 2);
-    if (format === "report" || ownersFile || capacity !== undefined || exceptionsFile) {
+    if (format === "report" || ownersFile || capacity !== undefined || exceptionsFile || quality) {
       let owners, exceptions;
       if (ownersFile) {
         try { owners = JSON.parse(readFileSync(ownersFile, "utf8")); }
@@ -535,7 +552,9 @@ try {
           ? routeOwners({ reports, owners, ...(asOf ? { asOf } : {}) })
           : exceptionsFile
             ? exceptionRegister({ reports, exceptions, asOf })
-            : planFixSprint({ reports, capacity: Number(capacity), ...(asOf ? { asOf } : {}) });
+            : quality
+              ? triageQuality({ reports })
+              : planFixSprint({ reports, capacity: Number(capacity), ...(asOf ? { asOf } : {}) });
       // index 指回原文件，跟队列输出一个口径（report 是整篇 markdown，
       // 里面的 # 指 batch 顺序，JSONL/CSV 输入时以 json 输出为准）
       const remap = (i) => indexMap?.[i] ??
@@ -547,15 +566,18 @@ try {
           q.duplicateIndices = (q.duplicateIndices || []).map(remap);
         }
       for (const e of out.errors || []) e.index = remap(e.index);
+      for (const x of out.results || []) x.index = remap(x.index);
       for (const e of out.entries || [])
         for (const m of e.matches) m.index = remap(m.index);
       for (const r of out.reminders || []) r.matches = r.matches.map(remap);
       process.stdout.write(format === "report" ? out.markdown
         : format === "md" ? (ownersFile ? routeMd(out)
-          : exceptionsFile ? exceptionMd(out) : planMd(out))
+          : exceptionsFile ? exceptionMd(out)
+          : quality ? qualityMd(out) : planMd(out))
         : JSON.stringify(out, null, 2) + "\n");
       const failed = (out.failed || 0) + lineErrors.length +
         (afterSide.csv?.rowErrors.length || 0);
+      // quality 不打分、不失败，坏字段是它的输出不是错误
       if (failed || out.dropped) process.exit(1);
     } else if (format === "jira-csv") {
       // 表格进、Jira 表格出也行：导出的行就是队列顺序，

@@ -1,5 +1,24 @@
 # changelog
 
+## 3.13.0
+
+- 19th tool `triage-quality`: half of triage is chasing
+  missing fields, so grade the report as written. 0-100
+  from specific title, summary depth, repro/evidence
+  signal, named component, valid impact/exploitability,
+  the four reachability fields (flags count), reportedAt,
+  affected versions. invalid values (impact "critcal",
+  exported "yes") get named instead of crashing the batch.
+  worst first, missing-field tally, and below the ready
+  line (`minReadyScore`, default 70) a bounce-back message
+  asking for exactly what is missing, copy-paste ready.
+  completeness only, not whether the bug is real; a short
+  report can still be Critical, never auto-close on it
+- cli: `batch reports.json --quality [--format md]`
+- deployed Forge is still 3.2.1 (7 tools), this is local
+  until the next `forge deploy`
+- 195 tests
+
 ## 3.12.0
 
 - 18th tool `trend-report`: compare was two batches, this
