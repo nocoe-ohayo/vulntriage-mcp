@@ -3,13 +3,13 @@
 // 一份 reports.json 进来，队列出去。json 给脚本，md 贴周报，
 // csv 扔表格。零依赖，node 直接跑。
 import { readFileSync } from "node:fs";
-import { scoreVuln, triageBatch, compareBatches, importSarif } from "./lib/triage.js";
+import { scoreVuln, triageBatch, compareBatches, importSarif, exportSarif } from "./lib/triage.js";
 
 const HELP = `vulntriage — score and rank Android vuln reports, locally
 
 usage:
-  vulntriage batch <reports.json|reports.jsonl|results.sarif|-> [--as-of YYYY-MM-DD] [--format json|md|csv]
-  vulntriage batch --example [--as-of YYYY-MM-DD] [--format json|md|csv]
+  vulntriage batch <reports.json|reports.jsonl|results.sarif|-> [--as-of YYYY-MM-DD] [--format json|md|csv|sarif]
+  vulntriage batch --example [--as-of YYYY-MM-DD] [--format json|md|csv|sarif]
   vulntriage batch <after.json> --compare <before.json> [--format json|md|csv]
              [--as-of-before YYYY-MM-DD] [--as-of-after YYYY-MM-DD] [--threshold 0.4]
   vulntriage score <report.json|-> [--as-of YYYY-MM-DD]
@@ -28,6 +28,11 @@ results become reports, suppressed/absent/pass are skipped and
 counted (--include-suppressed keeps suppressed ones). --compare
 takes SARIF on either side too, so last week's scan vs this
 week's scan diffs by fingerprint id where the scanner gave one.
+--format sarif goes the other way: the triaged queue out as a
+SARIF 2.1.0 log for GitHub code scanning / any SARIF consumer.
+duplicate clusters collapse to one result (--keep-duplicates
+exports every report), failed reports are counted on stderr and
+in the log properties, exit 1, but the log still prints.
 - reads stdin. exit 0 ok, 1 bad input, 2 usage.
 `;
 
@@ -212,6 +217,7 @@ if (cmd !== "batch" && cmd !== "score") fail(`unknown command: ${cmd}\n\n${HELP}
 
 let file = null, asOf, format = "json", example = false;
 let compareFile = null, asOfBefore, asOfAfter, threshold, includeSuppressed = false;
+let keepDuplicates = false;
 for (let i = 0; i < rest.length; i++) {
   const a = rest[i];
   if (a === "--as-of") asOf = rest[++i] ?? fail("--as-of needs a date", 2);
@@ -222,6 +228,7 @@ for (let i = 0; i < rest.length; i++) {
   else if (a === "--as-of-after") asOfAfter = rest[++i] ?? fail("--as-of-after needs a date", 2);
   else if (a === "--threshold") threshold = rest[++i] ?? fail("--threshold needs a number 0-1", 2);
   else if (a === "--include-suppressed") includeSuppressed = true;
+  else if (a === "--keep-duplicates") keepDuplicates = true;
   else if (a.startsWith("--")) fail(`unknown option: ${a}`, 2);
   else if (!file) file = a;
   else fail(`unexpected argument: ${a}`, 2);
@@ -230,10 +237,15 @@ if (example && cmd !== "batch") fail("--example only works with batch", 2);
 if (example && file) fail("--example takes no file, drop one of them", 2);
 if (!file && !example)
   fail(`${cmd} needs a file (or - for stdin${cmd === "batch" ? ", or --example" : ""})`, 2);
-if (!["json", "md", "csv"].includes(format)) fail(`invalid --format: ${format} (json|md|csv)`, 2);
-if (cmd === "score" && format !== "json") fail("score only outputs json", 2);
+if (!["json", "md", "csv", "sarif"].includes(format)) fail(`invalid --format: ${format} (json|md|csv|sarif)`, 2);
+if (cmd === "score" && format !== "json")
+  fail("score only outputs json (batch --format sarif exports a batch)", 2);
 if (compareFile && cmd !== "batch") fail("--compare only works with batch", 2);
 if (includeSuppressed && cmd !== "batch") fail("--include-suppressed only works with batch (SARIF input)", 2);
+if (format === "sarif" && compareFile)
+  fail("--format sarif exports one batch, --compare diffs two: drop one", 2);
+if (keepDuplicates && format !== "sarif")
+  fail("--keep-duplicates only applies to --format sarif", 2);
 if (!compareFile && (asOfBefore || asOfAfter || threshold !== undefined))
   fail("--as-of-before/--as-of-after/--threshold need --compare", 2);
 if (threshold !== undefined && !Number.isFinite(Number(threshold)))
@@ -330,6 +342,34 @@ try {
     } else {
     if (includeSuppressed && !afterSide.sarif)
       fail("--include-suppressed only applies to SARIF input", 2);
+    if (format === "sarif") {
+      // SARIF 进、SARIF 出时把 source 挂回 report，文件:行不许
+      // 在导出时丢了。index 指回原文件：JSONL 指行号、SARIF 指
+      // 原 result 位置，跟队列输出一个口径。
+      const forExport = afterSide.sarif
+        ? reports.map((r, i) => ({ ...r, source: afterSide.sarif.sources[i] }))
+        : reports;
+      const out = exportSarif({ reports: forExport,
+        ...(asOf ? { asOf } : {}), uniqueOnly: !keepDuplicates });
+      const remap = (i) => indexMap?.[i] ??
+        afterSide.sarif?.sources[i]?.resultIndex ?? i;
+      for (const r of out.sarif.runs[0].results) {
+        r.properties.index = remap(r.properties.index);
+        if (r.properties.duplicateMembers)
+          r.properties.duplicateMembers =
+            r.properties.duplicateMembers.map(remap).sort((a, b) => a - b);
+      }
+      process.stdout.write(JSON.stringify(out.sarif, null, 2) + "\n");
+      const failed = out.failed + lineErrors.length;
+      if (failed || out.dropped)
+        process.stderr.write(`vulntriage: ${failed} report(s) failed to score, ` +
+          `${out.dropped} non-report entries dropped, not in the SARIF log ` +
+          `(rerun with --format json for details)\n`);
+      if (out.duplicatesCollapsed)
+        process.stderr.write(`vulntriage: ${out.duplicatesCollapsed} duplicate ` +
+          `report(s) collapsed into their representative (--keep-duplicates exports all)\n`);
+      if (failed || out.dropped) process.exit(1);
+    } else {
     const out = afterSide.sarif
       ? importSarif({ sarif: data, includeSuppressed, ...(asOf ? { asOf } : {}) })
       : triageBatch({ reports, ...(asOf ? { asOf } : {}) });
@@ -358,6 +398,7 @@ try {
     // 有条目没打上分（或压根不是报告被丢了），退出码给 1，
     // 脚本能感知。输出照常给。
     if (out.failed || out.dropped) process.exit(1);
+    }
     }
   }
 } catch (e) {

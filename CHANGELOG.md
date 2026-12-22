@@ -1,5 +1,34 @@
 # changelog
 
+## 3.8.0
+
+- 11th tool `export-sarif`: batch in, SARIF 2.1.0 log out, for
+  GitHub code scanning / any SARIF consumer. import was only
+  half the trip — human reports triaged here had no way back
+  into a scanner panel
+- rule per scanner-tagged CWE when re-exporting an imported
+  log (map-cwe's guess stays in properties, apart), else top
+  CWE candidate, else component class. `security-severity` is
+  the CVSS 3.1 score so import-back impact lands in the same
+  band, level from severity, score/SLA/completeness in result
+  properties where SARIF has no field for them
+- duplicates collapse to the representative by default,
+  members listed on it (`uniqueOnly: false` / CLI
+  `--keep-duplicates` exports all). fingerprint is the report
+  id when given, else a deterministic hash of
+  rule+component+title+file — line excluded, so alerts survive
+  line moves; no id + retitle = new alert, said out loud.
+  locations only where the report had a file/component,
+  never an invented path. failed reports counted in the log
+  properties, not exported
+- cli: `batch reports.json --format sarif > results.sarif`,
+  pure log on stdout, counts on stderr, exit 1 on failures.
+  SARIF in -> SARIF out keeps file:line and the original
+  result index. demo ends with export + roundtrip import
+- deployed Forge is still 3.2.1 (7 tools), this is local until
+  the next `forge deploy`
+- 141 tests
+
 ## 3.7.0
 
 - 10th tool `import-sarif`: SARIF 2.1.0 log in (CodeQL / semgrep /

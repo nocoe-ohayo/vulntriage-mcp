@@ -13,6 +13,7 @@ modules:
         - map-cwe
         - compare-batches
         - import-sarif
+        - export-sarif
   action:
     - key: score-vuln
       name: Score Android vulnerability
@@ -196,6 +197,21 @@ modules:
         sarif: { title: SARIF log JSON object as string, type: string, required: true, description: "SARIF 2.1.0 log as a JSON string" }
         asOf: { title: As-of date (ISO, for SLA status), type: string, required: false, description: "ISO date to judge SLA overdue/due-soon against, e.g. 2026-12-23" }
         includeSuppressed: { title: Include suppressed results, type: boolean, required: false, description: "Also import results a human already suppressed (default skip)" }
+    - key: export-sarif
+      name: Export batch as SARIF
+      function: sarifExportFn
+      actionVerb: GET
+      description: >
+        Export a batch of reports as a SARIF 2.1.0 log for GitHub code
+        scanning or any SARIF consumer: one rule per top CWE candidate
+        (else component class), CVSS 3.1 as security-severity, score
+        and SLA in result properties. Duplicate clusters collapse to
+        the representative by default. Locations only where the
+        report had a file or component, never invented.
+      inputs:
+        reports: { title: Reports JSON array as string, type: string, required: true, description: "JSON array of reports as a string" }
+        asOf: { title: As-of date (ISO, for SLA status), type: string, required: false, description: "ISO date to judge SLA status against; rides in result properties" }
+        uniqueOnly: { title: Collapse duplicates (default true), type: boolean, required: false, description: "Collapse duplicate clusters to one result; false exports every report" }
   function:
     - key: scoreVulnFn
       handler: index.scoreVulnAction
@@ -217,6 +233,8 @@ modules:
       handler: index.compareBatchesAction
     - key: sarifFn
       handler: index.importSarifAction
+    - key: sarifExportFn
+      handler: index.exportSarifAction
 permissions:
   # 只建单、从不读单，write 就够了（以前还带 read，权限过宽）
   scopes:

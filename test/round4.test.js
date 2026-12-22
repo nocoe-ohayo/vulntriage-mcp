@@ -124,5 +124,7 @@ test("round4: manifest write-only scope, version consistent everywhere", () => {
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   assert.match(pkg.version, /^\d+\.\d+\.\d+$/);
   const mcp = readFileSync(new URL("../src/mcp-local.js", import.meta.url), "utf8");
-  assert.ok(mcp.includes(`version: "${pkg.version}"`));
+  assert.ok(mcp.includes("version: VERSION"));
+  const core = readFileSync(new URL("../src/lib/triage.js", import.meta.url), "utf8");
+  assert.ok(core.includes(`VERSION = "${pkg.version}"`));
 });

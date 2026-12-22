@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // 本地 stdio 版 MCP，没有 Atlassian 站点也能试。
-// 工具列表跟 manifest 里那 10 个保持一致，加工具记得两边都加。
-import { scoreVuln, classifyComponent, suggestRemediation, generateJiraIssue, triageBatch, exportCvss, findDuplicates, mapCwe, compareBatches, importSarif } from "./lib/triage.js";
+// 工具列表跟 manifest 里那 11 个保持一致，加工具记得两边都加。
+import { scoreVuln, classifyComponent, suggestRemediation, generateJiraIssue, triageBatch, exportCvss, findDuplicates, mapCwe, compareBatches, importSarif, exportSarif, VERSION } from "./lib/triage.js";
 
 // inputSchema 以前是空 object，客户端根本不知道该传什么。
 // 字段跟 manifest 的 inputs 对齐，枚举写进 schema 让客户端先拦一层。
@@ -86,6 +86,15 @@ const TOOLS = {
       asOf: str("ISO date to judge SLA overdue/due-soon against"),
       includeSuppressed: bool("Also import suppressed results (default skip)") },
       ["sarif"]) },
+  export_sarif: { fn: exportSarif, required: ["reports"],
+    description: "Export a triaged batch as a SARIF 2.1.0 log (GitHub code scanning etc.): rule per top CWE candidate, CVSS as security-severity, duplicates collapsed to one result by default",
+    inputSchema: schema({
+      reports: { anyOf: [
+        { type: "array", maxItems: 100, items: { type: "object", properties: reportProps } },
+        { type: "string", description: "JSON array as string (same as Forge action)" }] },
+      asOf: str("ISO date to judge SLA status against (rides in result properties)"),
+      uniqueOnly: bool("Collapse duplicate clusters to the representative (default true)") },
+      ["reports"]) },
 };
 // 字符串形式的 reports/candidates/report 跟 Forge handler 一样兜底解析。
 // 解析失败就报错，别静默空批（跟 handler 那边一个口径）。
@@ -99,7 +108,7 @@ function normalizeArgs(name, args) {
       : a[key] && typeof a[key] === "object" && !Array.isArray(a[key]);
     if (!ok) throw new Error(`${key} must be a JSON ${kind}`);
   };
-  if (name === "triage_batch") parse("reports", "array");
+  if (name === "triage_batch" || name === "export_sarif") parse("reports", "array");
   if (name === "import_sarif") parse("sarif", "object");
   if (name === "compare_batches") { parse("before", "array"); parse("after", "array"); }
   if (name === "find_duplicates") { parse("report", "object"); parse("candidates", "array"); parse("reports", "array"); }
@@ -123,7 +132,7 @@ function handleLine(line) {
   const reply = (result) => send({ jsonrpc: "2.0", id: msg.id ?? null, result });
   const replyError = (code, message) =>
     send({ jsonrpc: "2.0", id: msg.id ?? null, error: { code, message } });
-  if (msg.method === "initialize") return reply({ protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "vulntriage-mcp", version: "3.7.0" } });
+  if (msg.method === "initialize") return reply({ protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "vulntriage-mcp", version: VERSION } });
   if (msg.method === "ping") return reply({});
   if (msg.method === "tools/list") return reply({ tools: Object.entries(TOOLS).map(([name, t]) =>
     ({ name, description: t.description, inputSchema: t.inputSchema })) });

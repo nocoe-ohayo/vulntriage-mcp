@@ -8,6 +8,9 @@ const EXPLOITABILITY = { theoretical: 0.3, poc: 0.6, functional: 0.85, weaponize
 // 上限都是被真实输入打过才加的：batch 没上限时 2000 条两两比对
 // 跑 22 秒，Forge 256MB 直接挂。100 条 pairs 也就 4950 对，够用了。
 export const MAX_BATCH = 100;
+// SARIF driver / MCP serverInfo 报的版本，跟 package.json 一起 bump，
+// test 里盯着两边对齐，别只改一边。
+export const VERSION = "3.8.0";
 const MAX_OUT = 50; // pairs/matches 最多回 50 条，100 条全同就是 4950 对，全塞回去 agent 上下文先爆了
 const MAX_TITLE = 255;      // Jira summary 上限就是 255
 const MAX_SUMMARY = 5000;   // description 里 summary 段的截断
@@ -1682,4 +1685,200 @@ export function importSarif(rawInput = {}) {
       "(error=high, warning=medium, note=low); exploitability/exported " +
       "are not in SARIF, left unset so completeness shows the defaults. " +
       "source.cwe is what the scanner tagged, cwe.candidates is map-cwe's guess" };
+}
+
+// SARIF 导出：import 的反方向。人工报的洞（中英混、没文件位置）
+// 分诊完想进 GitHub code scanning / 别的扫描器面板，以前只能人肉
+// 抄成 SARIF。这里队列直接吐 SARIF 2.1.0 log：rule 按首选 CWE
+// 候选分（没有候选就按组件类），level 从 severity 来，
+// security-severity 塞 CVSS 3.1 分（import 回来 impact 对得上），
+// score/SLA/CWE 候选这些 SARIF 没地方放的进 properties，不丢。
+// 位置只写报告里真有的：source.uri/file + line，或者组件名当
+// logicalLocation。没位置就不编路径——编一个 AndroidManifest.xml
+// 出来，GitHub 上指到错文件比没位置更坑。
+const SARIF_LEVEL = { Critical: "error", High: "error",
+  Medium: "warning", Low: "note", Informational: "note" };
+const LEVEL_RANK = { error: 2, warning: 1, note: 0 };
+
+// fingerprint 要稳定：同一份报告导两次、行号挪了，都得是同一个
+// alert，不然 code scanning 每周给你开一遍新单。报告带 id 就直接
+// 用 id（import 回来 id 原样恢复）；没 id 就 hash rule+组件+标题
+// +文件，行号故意不进 hash。标题改写了 hash 就变——那是没 id 的
+// 代价，note 里写明了。cyrb53 两路拼 28 位 hex，够区分 100 条批，
+// 不引 crypto，Forge/本地跑出来一模一样。
+function fingerprintHash(text) {
+  const mix = (seed) => {
+    let h1 = 0xdeadbeef ^ seed, h2 = 0x41c6ce57 ^ seed;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 2654435761);
+      h2 = Math.imul(h2 ^ ch, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^
+      Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^
+      Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return (h2 >>> 0).toString(16).padStart(8, "0") +
+      (h1 >>> 0).toString(16).padStart(8, "0");
+  };
+  return mix(0) + mix(0x9e3779b9).slice(0, 12);
+}
+
+export function exportSarif(rawInput = {}) {
+  const input = asObject(rawInput);
+  if (input.reports === undefined || input.reports === null)
+    throw new Error("export-sarif: missing required field: reports");
+  // 空批也要验 asOf，别把坏日期吞了（跟 compare 一个口径）
+  if (hasField(input, "asOf")) parseIsoDate(input.asOf, "asOf");
+  // 默认只导唯一洞：同一个 bug 报三份，code scanning 开三个
+  // alert 没人看。代表取簇里分最高的（跟 triageBatch 一致），
+  // 被折叠的成员下标挂在代表的 properties 里，不静默丢。
+  // uniqueOnly:false 就全导，重复的也各占一条。
+  const uniqueOnly = parseBool(input.uniqueOnly, "uniqueOnly") !== false;
+  const batch = triageBatch({ reports: input.reports,
+    ...(hasField(input, "asOf") ? { asOf: input.asOf } : {}) });
+  const clusterByRep = new Map(batch.clusters.map(c =>
+    [c.representative, c.members]));
+  const inCluster = new Set(batch.clusters.flatMap(c => c.members));
+  const kept = batch.queue.filter(q =>
+    !uniqueOnly || !inCluster.has(q.index) || clusterByRep.has(q.index));
+
+  const rules = new Map(); // ruleId -> 累积中的 rule 元数据
+  const results = kept.map((q) => {
+    const raw = asObject(input.reports[q.index]);
+    const top = q.cwe.candidates[0] || null;
+    // SARIF 导入再导出的：扫描器标的 CWE 优先当 rule，别拿
+    // map-cwe 猜的候选把人家标好的覆盖了（import 时两个字段
+    // 本来就分开存，导出也守这个口径）。
+    const scannerCwes = (Array.isArray(asObject(raw.source).cwe)
+      ? asObject(raw.source).cwe : [])
+      .filter(c => typeof c === "string" && /^CWE-\d{1,5}$/.test(c));
+    const ruleCwe = scannerCwes[0] || top?.id || null;
+    const ruleId = ruleCwe
+      ? `vulntriage/${ruleCwe.toLowerCase()}`
+      : `vulntriage/${q.componentClass}`;
+    const level = SARIF_LEVEL[q.severity];
+    if (!rules.has(ruleId)) {
+      rules.set(ruleId, {
+        id: ruleId,
+        name: ruleCwe ? ruleCwe.replace("-", "")
+          : q.componentClass.replace(/(^|-)([a-z])/g, (_, __, c) => c.toUpperCase()),
+        shortDescription: { text: top && top.id === ruleCwe
+          ? `${top.id}: ${top.name}`
+          : ruleCwe ? `${ruleCwe} (scanner-tagged)`
+          : classifyComponent(raw).note },
+        fullDescription: { text: top && top.id === ruleCwe
+          ? `${top.name}. Candidate from map-cwe (${top.confidence} confidence): ${top.why}. Not a root-cause verdict.`
+          : ruleCwe
+            ? `${ruleCwe} as tagged by the importing scanner; map-cwe candidates ride in result properties, kept apart.`
+            : `Android ${q.componentClass} finding triaged by vulntriage; no CWE candidate matched the report wording.` },
+        help: { text: (REMEDIATION[q.componentClass] ||
+          REMEDIATION["app-logic"]).join("\n") },
+        _level: level, _severity: q.cvss.baseScore,
+        _tags: ["security", ...(ruleCwe
+          ? [`security/cwe/${ruleCwe.toLowerCase()}`] : [])],
+        _masvs: new Set(q.cwe.masvs),
+        _precision: ruleCwe ? "medium" : "low",
+      });
+    }
+    const rule = rules.get(ruleId);
+    if (LEVEL_RANK[level] > LEVEL_RANK[rule._level]) rule._level = level;
+    rule._severity = Math.max(rule._severity, q.cvss.baseScore);
+    q.cwe.masvs.forEach(m => rule._masvs.add(m));
+
+    // 位置：import 过来的 source、人工填的 file/uri 都认。
+    // line 不是正整数就当没有，别把 "31" 这种字符串塞进 region
+    // 让严格的 SARIF 校验器整份拒掉。
+    const src = asObject(raw.source);
+    const uri = [src.uri, raw.uri, raw.file, raw.path]
+      .find(v => typeof v === "string" && v.trim());
+    const line = [src.line, raw.line, raw.startLine]
+      .find(v => Number.isInteger(v) && v > 0);
+    const component = typeof raw.component === "string" && raw.component.trim()
+      ? truncate(raw.component.trim(), MAX_COMPONENT) : null;
+    const location = {};
+    if (uri) location.physicalLocation = {
+      artifactLocation: { uri: truncate(uri.trim(), 1000) },
+      ...(line ? { region: { startLine: line } } : {}) };
+    if (component) location.logicalLocations = [{
+      name: component.split(".").pop(),
+      fullyQualifiedName: component, kind: "type" }];
+
+    const ids = [...reportIds(raw)];
+    const fingerprint = ids.length ? ids[0]
+      : fingerprintHash([ruleId, (component || "").toLowerCase(),
+          q.title.toLowerCase().replace(/\s+/g, " "),
+          (uri || "").trim()].join("|"));
+    const members = uniqueOnly ? clusterByRep.get(q.index) : null;
+    const summary = truncate(raw.summary, 2000);
+    return {
+      ruleId, kind: "fail", level,
+      message: { text: summary && summary !== q.title
+        ? `${q.title}\n${summary}` : q.title },
+      ...(Object.keys(location).length ? { locations: [location] } : {}),
+      partialFingerprints: { "vulntriage/v1": fingerprint },
+      properties: {
+        "security-severity": q.cvss.baseScore.toFixed(1),
+        score: q.score, severity: q.severity,
+        componentClass: q.componentClass,
+        cvss31: q.cvss.vector, cvss40Score: q.cvss40.baseScore,
+        cvss40: q.cvss40.vector, slaDays: q.slaDays,
+        ...(q.sla ? { slaDue: q.sla.dueDate,
+          ...(q.sla.status ? { slaStatus: q.sla.status } : {}) } : {}),
+        cwe: q.cwe.candidates.map(c => c.id),
+        ...(scannerCwes.length ? { scannerCwe: scannerCwes } : {}),
+        ...(q.completeness.missing.length
+          ? { completenessMissing: q.completeness.missing } : {}),
+        ...(ids.length ? { reportId: ids[0] } : {}),
+        ...(members && members.length > 1
+          ? { duplicateMembers: members,
+              duplicateCount: members.length - 1 } : {}),
+        index: q.index,
+      },
+    };
+  });
+
+  // rules 按 id 排序、result 带 ruleIndex：同一批导两次字节级
+  // 一致，diff 干净。内部累积字段（_ 开头）不许漏进 log。
+  const ruleList = [...rules.values()]
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map(({ _level, _severity, _tags, _masvs, _precision, ...rule }) => ({
+      ...rule,
+      defaultConfiguration: { level: _level },
+      properties: { tags: _tags, precision: _precision,
+        "security-severity": _severity.toFixed(1),
+        ...(_masvs.size ? { masvs: [..._masvs].sort() } : {}) },
+    }));
+  const ruleIndex = new Map(ruleList.map((r, i) => [r.id, i]));
+  for (const r of results) r.ruleIndex = ruleIndex.get(r.ruleId);
+
+  const duplicatesCollapsed = batch.queue.length - kept.length;
+  const sarif = {
+    $schema: "https://json.schemastore.org/sarif-2.1.0.json",
+    version: "2.1.0",
+    runs: [{
+      tool: { driver: {
+        name: "vulntriage-mcp", version: VERSION,
+        semanticVersion: VERSION,
+        informationUri: "https://github.com/nocoe-ohayo/vulntriage-mcp",
+        rules: ruleList,
+      } },
+      // 不写 invocations 时间：核心不读时钟，导出的 log 什么时候
+      // 导都长一样。失败/折叠计数进 properties，消费者忽略也行。
+      properties: { vulntriage: {
+        exported: results.length, uniqueOnly,
+        duplicatesCollapsed, failed: batch.failed,
+        dropped: batch.dropped } },
+      results,
+    }],
+  };
+  return { format: "sarif", exported: results.length, uniqueOnly,
+    duplicatesCollapsed, failed: batch.failed, dropped: batch.dropped,
+    errors: batch.errors, sarif,
+    note: "rule per scanner-tagged CWE when re-exporting, else top CWE candidate (else component class); " +
+      "security-severity is the CVSS 3.1 base score; locations only " +
+      "where the report had a file/component, never invented; " +
+      "fingerprint is the report id when given, else a hash of " +
+      "rule+component+title+file (line excluded, title rewrite " +
+      "changes it). failed reports are counted, not exported" };
 }

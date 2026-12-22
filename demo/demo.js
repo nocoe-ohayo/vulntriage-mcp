@@ -1,4 +1,4 @@
-import { scoreVuln, generateJiraIssue, triageBatch, findDuplicates, compareBatches, importSarif } from "../src/lib/triage.js";
+import { scoreVuln, generateJiraIssue, triageBatch, findDuplicates, compareBatches, importSarif, exportSarif } from "../src/lib/triage.js";
 import reports from "./reports.json" with { type: "json" };
 import { readFileSync } from "node:fs";
 // .sarif 扩展名 node 的 json import 不认，老实读文件 parse
@@ -79,3 +79,16 @@ console.log(`\nsarif import (${imp.drivers.join(", ")}): ${imp.totalResults} res
 for (const q of imp.queue)
   console.log(`  #${q.source.resultIndex} ${q.severity} ${q.score}/100 ${q.title} ` +
     `(${q.source.uri}:${q.source.line}, ${q.source.cwe.join(" ") || "no cwe tag"})`);
+
+// 反方向也行：人工报的这批导出成 SARIF，喂 GitHub code scanning。
+// 重复的折叠成一条，fingerprint 稳定，导出去再 import 回来
+// 还是同一批洞。没文件位置的报告不编路径，组件名当 logical。
+const exported = exportSarif({ reports });
+const expRun = exported.sarif.runs[0];
+console.log(`\nsarif export: ${exported.exported} results, ` +
+  `${expRun.tool.driver.rules.length} rules ` +
+  `(${expRun.tool.driver.rules.map(r => r.id).join(", ")})`);
+for (const r of expRun.results)
+  console.log(`  ${r.level} ${r.ruleId} score ${r.properties.score} ` +
+    `security-severity ${r.properties["security-severity"]} ${r.message.text.split("\n")[0]}`);
+console.log(`  roundtrip import: ${importSarif({ sarif: exported.sarif }).imported} back in`);
