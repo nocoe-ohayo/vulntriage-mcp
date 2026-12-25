@@ -1,0 +1,289 @@
+From ebbc0c23c010cf80cb82bf2752a5240c100ad241 Mon Sep 17 00:00:00 2001
+From: nocoe-ohayo <lzi887659@gmail.com>
+Date: Fri, 25 Dec 2026 17:33:29 +0000
+Subject: [PATCH] tools/list finally says which ones are read-only. 3.23.0
+
+---
+ CHANGELOG.md         | 15 +++++++
+ README.md            |  6 +--
+ README.zh-CN.md      |  9 +++--
+ package-lock.json    |  7 +++-
+ package.json         |  2 +-
+ src/lib/triage.js    |  2 +-
+ src/mcp-local.js     | 10 ++++-
+ test/round25.test.js | 94 ++++++++++++++++++++++++++++++++++++++++++++
+ 8 files changed, 134 insertions(+), 11 deletions(-)
+ create mode 100644 test/round25.test.js
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 363f914..6a1d0e1 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,5 +1,20 @@
+ # changelog
+ 
++## 3.23.0
++
++- local MCP `tools/list` now carries annotations.
++  26 tools read-only/idempotent/not open-world.
++  `generate_jira_issue` not read-only: Forge version
++  with `create=true` really files, local draft or not
++  it should not get auto-approved as harmless.
++  Forge manifest has no annotations field, left alone
++- tests: all 27 tools now called through local MCP
++  `tools/call`, not just the core functions. a few
++  had never come in that door before
++- deployed Forge is still 3.2.1 (7 tools), this is local
++  until the next `forge deploy`
++- 258 tests
++
+ ## 3.22.0
+ 
+ - 27th tool `sibling-patterns`: dedupe finds the same
+diff --git a/README.md b/README.md
+index 2a495d6..b16061f 100644
+--- a/README.md
++++ b/README.md
+@@ -156,7 +156,7 @@ but honest: set is synthetic. i authored it. regression benchmark. not held-out
+ no Atlassian account need. Node.js ≥ 20.
+ 
+ ```bash
+-npm test            # 256 unit tests. CVSS vectors, handlers, MCP smoke, dedupe eval, CLI, fuzz
++npm test            # 258 unit tests. CVSS vectors, handlers, MCP smoke, dedupe eval, CLI, fuzz
+ npm run demo        # 5 example reports, messy on purpose. score, dup check, queue, jira draft head, week-later compare, sarif import + export
+ npm run mcp:local   # stdio MCP server. point MCP client at it
+ npm run eval:dedupe # precision/recall on 40 labelled pairs
+@@ -324,7 +324,7 @@ then Jira: Ask Rovo → Create agent → Add tools → Connected apps → VulnTr
+ 
+ ask same thing: *"Score this report: exported ContactsProvider, no permission guard, high impact, functional exploit."*
+ 
+-version: `package.json` is 3.22.0 now, local build with 27 tools (latest: `sibling-patterns`) + CLI. deployed Forge version is still 3.2.1, 7-tool build, until next `forge deploy`. Forge assigns own deployment version every `forge deploy`. console may show newer number after redeploy, until package.json bump. `manifest.yml` tool surface is source of truth.
++version: `package.json` is 3.23.0 now, local build with 27 tools (latest: `sibling-patterns`) + CLI. deployed Forge version is still 3.2.1, 7-tool build, until next `forge deploy`. Forge assigns own deployment version every `forge deploy`. console may show newer number after redeploy, until package.json bump. `manifest.yml` tool surface is source of truth.
+ 
+ ## limits, say it straight
+ 
+@@ -353,7 +353,7 @@ eval/               labelled dedupe pairs (40) + precision/recall runner
+ test/               node:test tests. core + handlers + manifest consistency
+ ```
+ 
+-safety: scoring tools read-only. `actionType: GET`. only write path need explicit `create=true`. runs `api.asUser()`. so cannot file issue user couldn't file themselves.
++safety: scoring tools read-only. `actionType: GET`. only write path need explicit `create=true`. runs `api.asUser()`. so cannot file issue user couldn't file themselves. local MCP says same thing in `tools/list` annotations: 26 tools `readOnlyHint: true`, `generate_jira_issue` not read-only, because Forge version really files. Forge manifest has no annotations field, so nothing fake in there.
+ 
+ privacy: no personal data collected, stored, sent. [PRIVACY.md](PRIVACY.md). terms: [TERMS.md](TERMS.md). MIT: [LICENSE](LICENSE).
+ 
+diff --git a/README.zh-CN.md b/README.zh-CN.md
+index 967cf54..9c08fbe 100644
+--- a/README.zh-CN.md
++++ b/README.zh-CN.md
+@@ -167,7 +167,7 @@ en–en、zh–zh、zh–en。难负例在里面。
+ 不需要 Atlassian 账号。Node.js ≥ 20。
+ 
+ ```bash
+-npm test            # 256 个单元测试。CVSS 向量、handler、MCP 冒烟、查重 eval、CLI、模糊输入
++npm test            # 258 个单元测试。CVSS 向量、handler、MCP 冒烟、查重 eval、CLI、模糊输入
+ npm run demo        # 5 份示例报告，故意乱的。打分、查重、队列、jira 草稿头、SARIF 导入+导出
+ npm run mcp:local   # stdio MCP server。把 MCP 客户端指过来
+ npm run eval:dedupe # 40 对标注的 precision/recall
+@@ -332,7 +332,7 @@ forge install --site <your-site>.atlassian.net --product Jira -e production
+ 
+ 问同样的事：*"Score this report: exported ContactsProvider, no permission guard, high impact, functional exploit."*
+ 
+-版本：`package.json` 现在 3.22.0，本地版 27 个工具（最新 `sibling-patterns`）加 CLI。线上 Forge 还是 3.2.1 的 7 工具版，下次 `forge deploy` 才上去。
++版本：`package.json` 现在 3.23.0，本地版 27 个工具（最新 `sibling-patterns`）加 CLI。线上 Forge 还是 3.2.1 的 7 工具版，下次 `forge deploy` 才上去。
+ 跟部署的 Forge 版本走，7 工具构建。Forge 每次 `forge deploy`
+ 分配自己的部署版本号。重新部署后 console 可能显示更新的
+ 数字，直到 package.json 升。`manifest.yml` 的工具面是事实来源。
+@@ -366,7 +366,10 @@ test/               node:test 测试。核心 + handler + manifest 一致性
+ 
+ 安全：打分工具只读。`actionType: GET`。唯一写路径需要
+ 明示 `create=true`。跑 `api.asUser()`。所以报不了用户自己
+-报不了的 issue。
++报不了的 issue。本地 MCP 在 `tools/list` annotations 里
++写同一件事：26 个 `readOnlyHint: true`，
++`generate_jira_issue` 不是只读，因为 Forge 版真建单。
++Forge manifest 没 annotations 字段，就不往里塞假的。
+ 
+ 隐私：不收集、不存、不发个人数据。[PRIVACY.md](PRIVACY.md)。
+ 条款：[TERMS.md](TERMS.md)。MIT：[LICENSE](LICENSE)。
+diff --git a/package-lock.json b/package-lock.json
+index 0d7666b..655096f 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -1,16 +1,19 @@
+ {
+   "name": "vulntriage-mcp",
+-  "version": "3.13.0",
++  "version": "3.23.0",
+   "lockfileVersion": 3,
+   "requires": true,
+   "packages": {
+     "": {
+       "name": "vulntriage-mcp",
+-      "version": "3.13.0",
++      "version": "3.23.0",
+       "license": "MIT",
+       "dependencies": {
+         "@forge/api": "^8.6.1"
+       },
++      "bin": {
++        "vulntriage": "src/cli.js"
++      },
+       "engines": {
+         "node": ">=20"
+       }
+diff --git a/package.json b/package.json
+index 4bd269a..e535cf5 100644
+--- a/package.json
++++ b/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "vulntriage-mcp",
+-  "version": "3.22.0",
++  "version": "3.23.0",
+   "description": "vuln triage tools for rovo agents (forge mcp), my codegeist entry",
+   "license": "MIT",
+   "private": true,
+diff --git a/src/lib/triage.js b/src/lib/triage.js
+index 3910ec4..dba81ea 100644
+--- a/src/lib/triage.js
++++ b/src/lib/triage.js
+@@ -10,7 +10,7 @@ const EXPLOITABILITY = { theoretical: 0.3, poc: 0.6, functional: 0.85, weaponize
+ export const MAX_BATCH = 100;
+ // SARIF driver / MCP serverInfo 报的版本，跟 package.json 一起 bump，
+ // test 里盯着两边对齐，别只改一边。
+-export const VERSION = "3.22.0";
++export const VERSION = "3.23.0";
+ const MAX_OUT = 50; // pairs/matches 最多回 50 条，100 条全同就是 4950 对，全塞回去 agent 上下文先爆了
+ const MAX_TITLE = 255;      // Jira summary 上限就是 255
+ const MAX_SUMMARY = 5000;   // description 里 summary 段的截断
+diff --git a/src/mcp-local.js b/src/mcp-local.js
+index bcef4a4..4fc0d3b 100644
+--- a/src/mcp-local.js
++++ b/src/mcp-local.js
+@@ -27,6 +27,13 @@ const reportProps = {
+ const schema = (properties, required = []) =>
+   ({ type: "object", properties, ...(required.length ? { required } : {}) });
+ const reportSchema = schema(reportProps);
++// annotations 给客户端看的：26 个纯计算，不读不写外面。
++// generate_jira_issue 例外，Forge 版 create=true 真建单，
++// 本地只是草稿也别标只读，免得客户端放行错了。
++const READ_ONLY = { readOnlyHint: true, destructiveHint: false,
++  idempotentHint: true, openWorldHint: false };
++const CREATES_ISSUE = { readOnlyHint: false, destructiveHint: false,
++  idempotentHint: false, openWorldHint: true };
+ const TOOLS = {
+   score_vuln: { fn: scoreVuln, required: ["title"], description: "Score an Android vuln 0-100 with severity/SLA/rationale", inputSchema: schema(reportProps, ["title"]) },
+   classify_component: { fn: classifyComponent, required: ["component"], description: "Classify Android component attack surface",
+@@ -314,7 +321,8 @@ function handleLine(line) {
+   if (msg.method === "initialize") return reply({ protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "vulntriage-mcp", version: VERSION } });
+   if (msg.method === "ping") return reply({});
+   if (msg.method === "tools/list") return reply({ tools: Object.entries(TOOLS).map(([name, t]) =>
+-    ({ name, description: t.description, inputSchema: t.inputSchema })) });
++    ({ name, description: t.description, inputSchema: t.inputSchema,
++      annotations: name === "generate_jira_issue" ? CREATES_ISSUE : READ_ONLY })) });
+   if (msg.method === "tools/call") {
+     // hasOwn 防 "constructor" 这种原型键取到函数
+     const name = msg.params?.name;
+diff --git a/test/round25.test.js b/test/round25.test.js
+new file mode 100644
+index 0000000..465fcad
+--- /dev/null
++++ b/test/round25.test.js
+@@ -0,0 +1,94 @@
++// annotations + 27 个工具全走一遍本地 MCP。
++// 以前核心函数都有测，但有几个工具从没经 tools/call 进来过。
++import { test } from "node:test";
++import assert from "node:assert/strict";
++import { spawnSync } from "node:child_process";
++
++const R = { title: "ContactsProvider exported, any app reads contacts",
++  summary: "query returns names and phone numbers",
++  component: "com.example.ContactsProvider", impact: "high",
++  exploitability: "functional", exported: true, permissionGuard: false,
++  requiresUserInteraction: false, reportedAt: "2026-12-20" };
++const R2 = { title: "silent install ExternalApiService no signature check",
++  component: "com.example.ExternalApiService", impact: "critical",
++  exploitability: "functional", exported: true, permissionGuard: false,
++  requiresUserInteraction: false, privilegeEscalation: true,
++  reportedAt: "2026-12-21" };
++const BATCH = [R, R2];
++
++function mcp(lines) {
++  const input = lines.map(x => JSON.stringify(x)).join("\n") + "\n";
++  const res = spawnSync(process.execPath, ["src/mcp-local.js"],
++    { input, encoding: "utf8", timeout: 15000 });
++  assert.equal(res.status, 0, res.stderr);
++  return res.stdout.trim().split("\n").map(l => JSON.parse(l));
++}
++
++test("tools/list: 27 tools, annotations on every one", () => {
++  const [reply] = mcp([{ jsonrpc: "2.0", id: 1, method: "tools/list" }]);
++  const tools = reply.result.tools;
++  assert.equal(tools.length, 27);
++  for (const t of tools) {
++    assert.ok(t.annotations, `${t.name} has no annotations`);
++    assert.equal(t.annotations.destructiveHint, false, t.name);
++    if (t.name === "generate_jira_issue") {
++      // Forge 版 create=true 真建 Jira 单，不能标只读
++      assert.deepEqual(t.annotations, { readOnlyHint: false,
++        destructiveHint: false, idempotentHint: false,
++        openWorldHint: true });
++    } else {
++      assert.deepEqual(t.annotations, { readOnlyHint: true,
++        destructiveHint: false, idempotentHint: true,
++        openWorldHint: false }, t.name);
++    }
++  }
++  assert.equal(tools.filter(t => t.annotations.readOnlyHint).length, 26);
++});
++
++const CALLS = {
++  score_vuln: R,
++  classify_component: { component: R.component },
++  suggest_remediation: R,
++  generate_jira_issue: R,
++  triage_batch: { reports: BATCH },
++  export_cvss: R,
++  map_cwe: R,
++  find_duplicates: { reports: BATCH },
++  compare_batches: { before: [R], after: BATCH },
++  import_sarif: { sarif: { version: "2.1.0", runs: [{
++    tool: { driver: { name: "scanner" } }, results: [] }] } },
++  export_sarif: { reports: BATCH },
++  import_csv: { csv: "title,component\nleak,com.example.ContactsProvider\n" },
++  export_jira_csv: { reports: BATCH },
++  route_owners: { reports: BATCH, owners: { default: "alice" } },
++  plan_fix_sprint: { reports: BATCH, capacity: 8 },
++  export_report: { reports: BATCH },
++  exception_register: { reports: BATCH, exceptions: [],
++    asOf: "2026-12-23" },
++  trend_report: { snapshots: [
++    { label: "w1", asOf: "2026-12-16", reports: [R] },
++    { label: "w2", asOf: "2026-12-23", reports: BATCH }] },
++  triage_quality: { reports: BATCH },
++  sla_forecast: { reports: BATCH, asOf: "2026-12-23" },
++  component_risk: { reports: BATCH },
++  exposure_summary: { reports: BATCH },
++  notification_payloads: { reports: BATCH },
++  jira_update_diff: { reports: BATCH, existing: [] },
++  duplicate_merge_plan: { reports: BATCH },
++  redaction_check: { reports: BATCH },
++  sibling_patterns: { reports: BATCH },
++};
++
++test("tools/call: all 27 answer through local MCP, none error", () => {
++  const names = Object.keys(CALLS);
++  assert.equal(names.length, 27);
++  const replies = mcp(names.map((name, i) => ({ jsonrpc: "2.0",
++    id: i + 1, method: "tools/call",
++    params: { name, arguments: CALLS[name] } })));
++  assert.equal(replies.length, 27);
++  replies.forEach((reply, i) => {
++    assert.ok(!reply.result.isError,
++      `${names[i]}: ${reply.result.content?.[0]?.text}`);
++    assert.ok(reply.result.content[0].text.length > 2, names[i]);
++  });
++});
+-- 
+2.43.0
+
