@@ -27,6 +27,13 @@ const reportProps = {
 const schema = (properties, required = []) =>
   ({ type: "object", properties, ...(required.length ? { required } : {}) });
 const reportSchema = schema(reportProps);
+// annotations 给客户端看的：26 个纯计算，不读不写外面。
+// generate_jira_issue 例外，Forge 版 create=true 真建单，
+// 本地只是草稿也别标只读，免得客户端放行错了。
+const READ_ONLY = { readOnlyHint: true, destructiveHint: false,
+  idempotentHint: true, openWorldHint: false };
+const CREATES_ISSUE = { readOnlyHint: false, destructiveHint: false,
+  idempotentHint: false, openWorldHint: true };
 const TOOLS = {
   score_vuln: { fn: scoreVuln, required: ["title"], description: "Score an Android vuln 0-100 with severity/SLA/rationale", inputSchema: schema(reportProps, ["title"]) },
   classify_component: { fn: classifyComponent, required: ["component"], description: "Classify Android component attack surface",
@@ -314,7 +321,8 @@ function handleLine(line) {
   if (msg.method === "initialize") return reply({ protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "vulntriage-mcp", version: VERSION } });
   if (msg.method === "ping") return reply({});
   if (msg.method === "tools/list") return reply({ tools: Object.entries(TOOLS).map(([name, t]) =>
-    ({ name, description: t.description, inputSchema: t.inputSchema })) });
+    ({ name, description: t.description, inputSchema: t.inputSchema,
+      annotations: name === "generate_jira_issue" ? CREATES_ISSUE : READ_ONLY })) });
   if (msg.method === "tools/call") {
     // hasOwn 防 "constructor" 这种原型键取到函数
     const name = msg.params?.name;

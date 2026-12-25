@@ -156,7 +156,7 @@ but honest: set is synthetic. i authored it. regression benchmark. not held-out 
 no Atlassian account need. Node.js ≥ 20.
 
 ```bash
-npm test            # 256 unit tests. CVSS vectors, handlers, MCP smoke, dedupe eval, CLI, fuzz
+npm test            # 258 unit tests. CVSS vectors, handlers, MCP smoke, dedupe eval, CLI, fuzz
 npm run demo        # 5 example reports, messy on purpose. score, dup check, queue, jira draft head, week-later compare, sarif import + export
 npm run mcp:local   # stdio MCP server. point MCP client at it
 npm run eval:dedupe # precision/recall on 40 labelled pairs
@@ -324,7 +324,7 @@ then Jira: Ask Rovo → Create agent → Add tools → Connected apps → VulnTr
 
 ask same thing: *"Score this report: exported ContactsProvider, no permission guard, high impact, functional exploit."*
 
-version: `package.json` is 3.22.0 now, local build with 27 tools (latest: `sibling-patterns`) + CLI. deployed Forge version is still 3.2.1, 7-tool build, until next `forge deploy`. Forge assigns own deployment version every `forge deploy`. console may show newer number after redeploy, until package.json bump. `manifest.yml` tool surface is source of truth.
+version: `package.json` is 3.23.0 now, local build with 27 tools (latest: `sibling-patterns`) + CLI. deployed Forge version is still 3.2.1, 7-tool build, until next `forge deploy`. Forge assigns own deployment version every `forge deploy`. console may show newer number after redeploy, until package.json bump. `manifest.yml` tool surface is source of truth.
 
 ## limits, say it straight
 
@@ -353,7 +353,7 @@ eval/               labelled dedupe pairs (40) + precision/recall runner
 test/               node:test tests. core + handlers + manifest consistency
 ```
 
-safety: scoring tools read-only. `actionType: GET`. only write path need explicit `create=true`. runs `api.asUser()`. so cannot file issue user couldn't file themselves.
+safety: scoring tools read-only. `actionType: GET`. only write path need explicit `create=true`. runs `api.asUser()`. so cannot file issue user couldn't file themselves. local MCP says same thing in `tools/list` annotations: 26 tools `readOnlyHint: true`, `generate_jira_issue` not read-only, because Forge version really files. Forge manifest has no annotations field, so nothing fake in there.
 
 privacy: no personal data collected, stored, sent. [PRIVACY.md](PRIVACY.md). terms: [TERMS.md](TERMS.md). MIT: [LICENSE](LICENSE).
 

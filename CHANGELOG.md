@@ -1,5 +1,20 @@
 # changelog
 
+## 3.23.0
+
+- local MCP `tools/list` now carries annotations.
+  26 tools read-only/idempotent/not open-world.
+  `generate_jira_issue` not read-only: Forge version
+  with `create=true` really files, local draft or not
+  it should not get auto-approved as harmless.
+  Forge manifest has no annotations field, left alone
+- tests: all 27 tools now called through local MCP
+  `tools/call`, not just the core functions. a few
+  had never come in that door before
+- deployed Forge is still 3.2.1 (7 tools), this is local
+  until the next `forge deploy`
+- 258 tests
+
 ## 3.22.0
 
 - 27th tool `sibling-patterns`: dedupe finds the same

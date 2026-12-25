@@ -167,7 +167,7 @@ en–en、zh–zh、zh–en。难负例在里面。
 不需要 Atlassian 账号。Node.js ≥ 20。
 
 ```bash
-npm test            # 256 个单元测试。CVSS 向量、handler、MCP 冒烟、查重 eval、CLI、模糊输入
+npm test            # 258 个单元测试。CVSS 向量、handler、MCP 冒烟、查重 eval、CLI、模糊输入
 npm run demo        # 5 份示例报告，故意乱的。打分、查重、队列、jira 草稿头、SARIF 导入+导出
 npm run mcp:local   # stdio MCP server。把 MCP 客户端指过来
 npm run eval:dedupe # 40 对标注的 precision/recall
@@ -332,7 +332,7 @@ forge install --site <your-site>.atlassian.net --product Jira -e production
 
 问同样的事：*"Score this report: exported ContactsProvider, no permission guard, high impact, functional exploit."*
 
-版本：`package.json` 现在 3.22.0，本地版 27 个工具（最新 `sibling-patterns`）加 CLI。线上 Forge 还是 3.2.1 的 7 工具版，下次 `forge deploy` 才上去。
+版本：`package.json` 现在 3.23.0，本地版 27 个工具（最新 `sibling-patterns`）加 CLI。线上 Forge 还是 3.2.1 的 7 工具版，下次 `forge deploy` 才上去。
 跟部署的 Forge 版本走，7 工具构建。Forge 每次 `forge deploy`
 分配自己的部署版本号。重新部署后 console 可能显示更新的
 数字，直到 package.json 升。`manifest.yml` 的工具面是事实来源。
@@ -366,7 +366,10 @@ test/               node:test 测试。核心 + handler + manifest 一致性
 
 安全：打分工具只读。`actionType: GET`。唯一写路径需要
 明示 `create=true`。跑 `api.asUser()`。所以报不了用户自己
-报不了的 issue。
+报不了的 issue。本地 MCP 在 `tools/list` annotations 里
+写同一件事：26 个 `readOnlyHint: true`，
+`generate_jira_issue` 不是只读，因为 Forge 版真建单。
+Forge manifest 没 annotations 字段，就不往里塞假的。
 
 隐私：不收集、不存、不发个人数据。[PRIVACY.md](PRIVACY.md)。
 条款：[TERMS.md](TERMS.md)。MIT：[LICENSE](LICENSE)。
