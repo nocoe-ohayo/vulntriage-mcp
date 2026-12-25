@@ -3,6 +3,7 @@
 English | [简体中文](README.zh-CN.md)
 
 [![test](https://github.com/nocoe-ohayo/vulntriage-mcp/actions/workflows/test.yml/badge.svg)](https://github.com/nocoe-ohayo/vulntriage-mcp/actions/workflows/test.yml)
+[![M8ven score](https://m8ven.ai/badge/mcp/nocoe-ohayo-vulntriage-mcp-j8ctnk?v=f0975c75324977bf21e87c4d01fca612)](https://m8ven.ai/mcp/nocoe-ohayo-vulntriage-mcp-j8ctnk?s=readme)
 
 demo video first: https://youtu.be/jKtHPykmuuk
 
