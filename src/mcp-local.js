@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // 本地 stdio 版 MCP，没有 Atlassian 站点也能试。
-// 工具列表跟 manifest 里那 27 个保持一致，加工具记得两边都加。
-import { scoreVuln, classifyComponent, suggestRemediation, generateJiraIssue, triageBatch, exportCvss, findDuplicates, mapCwe, compareBatches, importSarif, exportSarif, importCsv, exportJiraCsv, routeOwners, planFixSprint, exportReport, exceptionRegister, trendReport, triageQuality, slaForecast, componentRisk, exposureSummary, notificationPayloads, jiraUpdateDiff, duplicateMergePlan, redactionCheck, siblingPatterns, VERSION } from "./lib/triage.js";
+// 工具列表跟 manifest 里那 28 个保持一致，加工具记得两边都加。
+import { scoreVuln, classifyComponent, suggestRemediation, generateJiraIssue, triageBatch, exportCvss, findDuplicates, mapCwe, compareBatches, importSarif, exportSarif, importCsv, exportJiraCsv, routeOwners, planFixSprint, exportReport, exceptionRegister, trendReport, triageQuality, slaForecast, componentRisk, exposureSummary, notificationPayloads, jiraUpdateDiff, duplicateMergePlan, redactionCheck, siblingPatterns, jiraBulkPreview, VERSION } from "./lib/triage.js";
 
 // inputSchema 以前是空 object，客户端根本不知道该传什么。
 // 字段跟 manifest 的 inputs 对齐，枚举写进 schema 让客户端先拦一层。
@@ -37,7 +37,7 @@ const reportProps = {
 const schema = (properties, required = []) =>
   ({ type: "object", properties, ...(required.length ? { required } : {}) });
 const reportSchema = schema(reportProps);
-// annotations 给客户端看的：26 个纯计算，不读不写外面。
+// annotations 给客户端看的：27 个纯计算，不读不写外面。
 // generate_jira_issue 例外，Forge 版 create=true 真建单，
 // 本地只是草稿也别标只读，免得客户端放行错了。
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false,
@@ -286,6 +286,22 @@ const TOOLS = {
       asOf: str("ISO date to judge SLA status against"),
       minGroupSize: { type: "number", minimum: 2, maximum: 10, description: "Default 2" } },
       ["reports"]) },
+  jira_bulk_preview: { fn: jiraBulkPreview, required: ["reports"],
+    description: "Dry-run preview of bulk-filing a batch into Jira: would-create tickets (summary/priority/labels) vs held with reasons (duplicate, secret-looking text, exact already-in-Jira match, quality below minQuality). Creates nothing",
+    inputSchema: schema({
+      reports: { anyOf: [
+        { type: "array", maxItems: 100, items: { type: "object", properties: reportProps } },
+        { type: "string", description: "JSON array as string (same as Forge action)" }] },
+      existing: { anyOf: [
+        { type: "array", maxItems: 100, items: { type: "object", properties: {
+          jiraKey: str("Jira issue key"), title: str("Issue title"),
+          summary: str("Issue summary") } } },
+        { type: "string", description: "JSON array as string (same as Forge action)" }] },
+      projectKey: str("Target Jira project, e.g. SEC"),
+      minQuality: { type: "number", minimum: 0, maximum: 100,
+        description: "Hold reports below this triage-quality score, default 0" },
+      asOf: str("ISO date to judge SLA status against") },
+      ["reports"]) },
 };
 // 字符串形式的 reports/candidates/report 跟 Forge handler 一样兜底解析。
 // 解析失败就报错，别静默空批（跟 handler 那边一个口径）。
@@ -299,9 +315,9 @@ function normalizeArgs(name, args) {
       : a[key] && typeof a[key] === "object" && !Array.isArray(a[key]);
     if (!ok) throw new Error(`${key} must be a JSON ${kind}`);
   };
-  if (["triage_batch", "export_sarif", "export_jira_csv", "route_owners", "plan_fix_sprint", "export_report", "exception_register", "triage_quality", "sla_forecast", "component_risk", "exposure_summary", "notification_payloads", "jira_update_diff", "duplicate_merge_plan", "redaction_check", "sibling_patterns"].includes(name)) parse("reports", "array");
+  if (["triage_batch", "export_sarif", "export_jira_csv", "route_owners", "plan_fix_sprint", "export_report", "exception_register", "triage_quality", "sla_forecast", "component_risk", "exposure_summary", "notification_payloads", "jira_update_diff", "duplicate_merge_plan", "redaction_check", "sibling_patterns", "jira_bulk_preview"].includes(name)) parse("reports", "array");
   if (name === "route_owners" || name === "notification_payloads" || name === "jira_update_diff") parse("owners", "object");
-  if (name === "jira_update_diff") parse("existing", "array");
+  if (name === "jira_update_diff" || name === "jira_bulk_preview") parse("existing", "array");
   if (name === "exception_register") parse("exceptions", "array");
   if (name === "trend_report") parse("snapshots", "array");
   if (name === "plan_fix_sprint") parse("effortBySeverity", "object");
@@ -331,7 +347,11 @@ function handleLine(line) {
   if (msg.method === "initialize") return reply({ protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "vulntriage-mcp", version: VERSION } });
   if (msg.method === "ping") return reply({});
   if (msg.method === "tools/list") return reply({ tools: Object.entries(TOOLS).map(([name, t]) =>
-    ({ name, description: t.description, inputSchema: t.inputSchema,
+    ({ name, title: name.replaceAll("_", " "), description: t.description,
+      inputSchema: t.inputSchema,
+      // 结果都是 JSON 对象，outputSchema 如实写 object，
+      // 不给每个工具编一份没校验过的细 schema 充数
+      outputSchema: { type: "object", additionalProperties: true },
       annotations: name === "generate_jira_issue" ? CREATES_ISSUE : READ_ONLY })) });
   if (msg.method === "tools/call") {
     // hasOwn 防 "constructor" 这种原型键取到函数
@@ -342,7 +362,10 @@ function handleLine(line) {
     if (!args || typeof args !== "object" || Array.isArray(args))
       return reply({ isError: true, content: [{ type: "text", text: "arguments must be an object" }] });
     try {
-      return reply({ content: [{ type: "text", text: JSON.stringify(t.fn(normalizeArgs(name, args)), null, 2) }] });
+      const result = t.fn(normalizeArgs(name, args));
+      return reply({ content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+        ...(result && typeof result === "object" && !Array.isArray(result)
+          ? { structuredContent: result } : {}) });
     } catch (e) {
       return reply({ isError: true, content: [{ type: "text", text: String(e.message || e) }] });
     }

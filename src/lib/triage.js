@@ -10,7 +10,7 @@ const EXPLOITABILITY = { theoretical: 0.3, poc: 0.6, functional: 0.85, weaponize
 export const MAX_BATCH = 100;
 // SARIF driver / MCP serverInfo 报的版本，跟 package.json 一起 bump，
 // test 里盯着两边对齐，别只改一边。
-export const VERSION = "3.24.0";
+export const VERSION = "3.25.0";
 const MAX_OUT = 50; // pairs/matches 最多回 50 条，100 条全同就是 4950 对，全塞回去 agent 上下文先爆了
 const MAX_TITLE = 255;      // Jira summary 上限就是 255
 const MAX_SUMMARY = 5000;   // description 里 summary 段的截断
@@ -3880,4 +3880,116 @@ export function siblingPatterns(rawInput = {}) {
       "sharing component class and top CWE candidate; same root-cause " +
       "shape, not the same bug. audit hints are a starting point, " +
       "not proof the siblings are vulnerable" };
+}
+
+// ---- 3.25: 批量建单先干跑 ----
+// export-jira-csv 是把文件交出去就不管了。真往 Jira 批量建单
+// 之前，人想先看一眼：到底会建几张、哪几张会被拦、为什么。
+// 这个就是那张预览表：重复簇只建代表，标题/摘要里带活密钥的
+// 拦下（建进 Jira 等于把密钥抄进工单系统），已经在 Jira 里的
+// （exact id/title，不模糊）拦下，质量分低于调用方给的线拦下。
+// 只预览，建单还是 generate-jira-issue create=true 或导入 CSV，
+// 人点头才发生。
+export function jiraBulkPreview(rawInput = {}) {
+  const input = asObject(rawInput);
+  if (input.reports === undefined || input.reports === null)
+    throw new Error("jira-bulk-preview: missing required field: reports");
+  const minQuality = hasField(input, "minQuality")
+    ? parseCount(input.minQuality, "minQuality") : 0;
+  if (minQuality > 100)
+    throw new Error(`invalid minQuality: ${echo(input.minQuality)} (expected 0-100)`);
+  let projectKey = null;
+  if (hasField(input, "projectKey")) {
+    projectKey = String(input.projectKey).trim().toUpperCase();
+    if (!/^[A-Z][A-Z0-9_]{1,9}$/.test(projectKey))
+      throw new Error(`invalid projectKey: ${echo(input.projectKey)}`);
+  }
+  const existing = input.existing === undefined || input.existing === null
+    ? [] : input.existing;
+  if (!Array.isArray(existing))
+    throw new Error("existing must be an array");
+  if (existing.length > MAX_BATCH)
+    throw new Error(`existing too large: ${existing.length} (max ${MAX_BATCH})`);
+  const existingIds = new Set(), existingTitles = new Set();
+  for (const e of existing) {
+    if (!e || typeof e !== "object" || Array.isArray(e)) continue;
+    for (const id of reportIds(e)) existingIds.add(id);
+    if (typeof e.title === "string" && e.title.trim())
+      existingTitles.add(e.title.trim().toLowerCase());
+    if (typeof e.summary === "string" && e.summary.trim())
+      existingTitles.add(e.summary.trim().toLowerCase());
+  }
+  const { items } = cleanReports(input.reports);
+  const rawByIndex = new Map(items.map(x => [x.index, x.report]));
+  const batch = triageBatch(input);
+  const quality = new Map(triageQuality({ reports: input.reports })
+    .results.map(r => [r.index, r]));
+  const redaction = new Map(redactionCheck({ reports: input.reports })
+    .results.map(r => [r.index, r]));
+  const repOf = new Map(), clusterSize = new Map();
+  for (const c of batch.clusters)
+    for (const m of c.members) {
+      repOf.set(m, c.representative);
+      clusterSize.set(c.representative, c.size);
+    }
+  const wouldCreate = [], held = [];
+  for (const e of batch.errors)
+    held.push({ index: e.index, title: e.title,
+      reasons: [`scoring failed: ${e.error}`] });
+  for (const q of batch.queue) {
+    const raw = rawByIndex.get(q.index) || {};
+    const reasons = [], warnings = [];
+    const rep = repOf.get(q.index);
+    if (rep !== undefined && rep !== q.index)
+      reasons.push(`duplicate of report #${rep}, only the cluster representative gets a ticket`);
+    const red = redaction.get(q.index);
+    if (red?.verdict === "do-not-share")
+      reasons.push("title/summary looks like it contains a live secret (redaction-check: do-not-share); redact and rotate before filing");
+    else if (red?.verdict === "review")
+      warnings.push("redaction-check says review: possible PII/secret pattern, read it before filing");
+    const ids = [...reportIds(raw)];
+    const hitId = ids.find(id => existingIds.has(id));
+    if (hitId) reasons.push(`already in Jira (exact id match: ${hitId})`);
+    else if (typeof raw.title === "string" &&
+        existingTitles.has(raw.title.trim().toLowerCase()))
+      reasons.push("already in Jira (exact title match)");
+    const qual = quality.get(q.index);
+    if (qual && minQuality > 0 && qual.qualityScore < minQuality)
+      reasons.push(`report quality ${qual.qualityScore} below minQuality ${minQuality}; bounce back for: ${qual.issues.map(i => i.field).join(", ") || "more detail"}`);
+    else if (qual && qual.qualityScore < 70)
+      warnings.push(`thin report (quality ${qual.qualityScore}/100), ticket will bounce around`);
+    const title = red?.verdict === "do-not-share" ? red.title : q.title;
+    if (reasons.length) {
+      held.push({ index: q.index, title, score: q.score,
+        severity: q.severity, reasons });
+      continue;
+    }
+    const draft = generateJiraIssue(
+      hasField(input, "asOf") && !hasField(raw, "asOf")
+        ? { ...raw, asOf: input.asOf } : raw);
+    wouldCreate.push({ index: q.index, summary: draft.summary,
+      priority: draft.priority, labels: draft.labels,
+      issuetype: draft.issuetype, score: q.score, severity: q.severity,
+      slaDays: q.slaDays, clusterSize: clusterSize.get(q.index) || 1,
+      ...(warnings.length ? { warnings } : {}) });
+  }
+  held.sort((a, b) => a.index - b.index);
+  const warnings = [];
+  if (!projectKey)
+    warnings.push("no projectKey given; preview only, a real bulk create still needs a target project");
+  if (held.some(h => h.reasons.some(r => r.includes("live secret"))))
+    warnings.push("held reports with secrets: rotating the credential matters more than filing the ticket");
+  return { ...(projectKey ? { projectKey } : {}),
+    ...(hasField(input, "asOf")
+      ? { asOf: parseIsoDate(input.asOf, "asOf").day } : {}),
+    minQuality,
+    summary: { reports: batch.count + batch.failed,
+      uniqueReports: batch.uniqueCount, wouldCreate: wouldCreate.length,
+      held: held.length, failed: batch.failed, dropped: batch.dropped },
+    wouldCreate, held, warnings,
+    note: "dry run only, creates nothing. duplicates collapse to the " +
+      "cluster representative, secret-looking reports and exact " +
+      "already-in-Jira matches are held with reasons. filing stays " +
+      "your explicit step (generate-jira-issue create=true, or the " +
+      "jira CSV import)" };
 }

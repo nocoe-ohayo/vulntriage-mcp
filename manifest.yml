@@ -30,6 +30,7 @@ modules:
         - duplicate-merge-plan
         - redaction-check
         - sibling-patterns
+        - jira-bulk-preview
   action:
     - key: score-vuln
       name: Score Android vulnerability
@@ -474,6 +475,23 @@ modules:
         reports: { title: Reports JSON array as string, type: string, required: true, description: "JSON array of reports as a string" }
         asOf: { title: As-of date (ISO, for SLA status), type: string, required: false, description: "ISO date to judge SLA status against, e.g. 2026-12-23" }
         minGroupSize: { title: Minimum group size, type: number, required: false, description: "Smallest pattern group to return, default 2, range 2-10" }
+    - key: jira-bulk-preview
+      name: Jira bulk-create dry run
+      function: bulkPreviewFn
+      actionVerb: GET
+      description: >
+        Dry-run preview of bulk-filing a batch into Jira:
+        which unique reports would become tickets (summary,
+        priority, labels), which are held and why (duplicate
+        of a cluster representative, secret-looking text,
+        exact already-in-Jira id/title match, quality below
+        minQuality). Creates nothing; filing stays explicit.
+      inputs:
+        reports: { title: Reports JSON array as string, type: string, required: true, description: "JSON array of reports as a string" }
+        existing: { title: Existing Jira issues JSON array as string, type: string, required: false, description: "JSON array of existing issues (jiraKey/title) for exact-match holding" }
+        projectKey: { title: Jira project key, type: string, required: false, description: "Target project, e.g. SEC; preview warns when omitted" }
+        minQuality: { title: Minimum report quality 0-100, type: number, required: false, description: "Hold reports scoring below this on triage-quality; default 0 = hold none" }
+        asOf: { title: As-of date (ISO, for SLA status), type: string, required: false, description: "ISO date to judge SLA status against, e.g. 2026-12-23" }
   function:
     - key: scoreVulnFn
       handler: index.scoreVulnAction
@@ -529,6 +547,8 @@ modules:
       handler: index.redactionCheckAction
     - key: siblingFn
       handler: index.siblingPatternsAction
+    - key: bulkPreviewFn
+      handler: index.jiraBulkPreviewAction
 permissions:
   # 只建单、从不读单，write 就够了（以前还带 read，权限过宽）
   scopes:

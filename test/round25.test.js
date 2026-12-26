@@ -1,4 +1,4 @@
-// annotations + 27 个工具全走一遍本地 MCP。
+// annotations + 28 个工具全走一遍本地 MCP。
 // 以前核心函数都有测，但有几个工具从没经 tools/call 进来过。
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -24,10 +24,10 @@ function mcp(lines) {
   return res.stdout.trim().split("\n").map(l => JSON.parse(l));
 }
 
-test("tools/list: 27 tools, annotations on every one", () => {
+test("tools/list: 28 tools, annotations on every one", () => {
   const [reply] = mcp([{ jsonrpc: "2.0", id: 1, method: "tools/list" }]);
   const tools = reply.result.tools;
-  assert.equal(tools.length, 27);
+  assert.equal(tools.length, 28);
   for (const t of tools) {
     assert.ok(t.annotations, `${t.name} has no annotations`);
     assert.equal(t.annotations.destructiveHint, false, t.name);
@@ -42,7 +42,7 @@ test("tools/list: 27 tools, annotations on every one", () => {
         openWorldHint: false }, t.name);
     }
   }
-  assert.equal(tools.filter(t => t.annotations.readOnlyHint).length, 26);
+  assert.equal(tools.filter(t => t.annotations.readOnlyHint).length, 27);
 });
 
 const CALLS = {
@@ -77,15 +77,16 @@ const CALLS = {
   duplicate_merge_plan: { reports: BATCH },
   redaction_check: { reports: BATCH },
   sibling_patterns: { reports: BATCH },
+  jira_bulk_preview: { reports: BATCH },
 };
 
-test("tools/call: all 27 answer through local MCP, none error", () => {
+test("tools/call: all 28 answer through local MCP, none error", () => {
   const names = Object.keys(CALLS);
-  assert.equal(names.length, 27);
+  assert.equal(names.length, 28);
   const replies = mcp(names.map((name, i) => ({ jsonrpc: "2.0",
     id: i + 1, method: "tools/call",
     params: { name, arguments: CALLS[name] } })));
-  assert.equal(replies.length, 27);
+  assert.equal(replies.length, 28);
   replies.forEach((reply, i) => {
     assert.ok(!reply.result.isError,
       `${names[i]}: ${reply.result.content?.[0]?.text}`);

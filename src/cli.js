@@ -3,7 +3,7 @@
 // 一份 reports.json 进来，队列出去。json 给脚本，md 贴周报，
 // csv 扔表格。零依赖，node 直接跑。
 import { readFileSync } from "node:fs";
-import { scoreVuln, triageBatch, compareBatches, importSarif, exportSarif, importCsv, exportJiraCsv, routeOwners, planFixSprint, exportReport, exceptionRegister, trendReport, triageQuality, slaForecast, componentRisk, exposureSummary, notificationPayloads, jiraUpdateDiff, duplicateMergePlan, redactionCheck, siblingPatterns } from "./lib/triage.js";
+import { scoreVuln, triageBatch, compareBatches, importSarif, exportSarif, importCsv, exportJiraCsv, routeOwners, planFixSprint, exportReport, exceptionRegister, trendReport, triageQuality, slaForecast, componentRisk, exposureSummary, notificationPayloads, jiraUpdateDiff, duplicateMergePlan, redactionCheck, siblingPatterns, jiraBulkPreview } from "./lib/triage.js";
 
 const HELP = `vulntriage — score and rank Android vuln reports, locally
 
@@ -13,6 +13,7 @@ usage:
              [--sla-forecast --as-of YYYY-MM-DD [--horizon-days N]] [--component-risk [--top N]] [--exposure]
              [--notify [--owners owners.json] [--channel slack|generic] [--min-severity High] [--max-per-owner 5]]
              [--jira-diff existing.json [--owners owners.json]] [--merge-plan] [--redaction-check] [--siblings [--min-group N]]
+             [--bulk-preview [--existing existing.json] [--project-key SEC] [--min-quality N]]
   vulntriage batch --example [--as-of YYYY-MM-DD] [--format json|md|csv|sarif]
   vulntriage batch <after.json> --compare <before.json> [--format json|md|csv]
              [--as-of-before YYYY-MM-DD] [--as-of-after YYYY-MM-DD] [--threshold 0.4]
@@ -83,6 +84,10 @@ scan only, clean scan is not proof.
 report, fields filled from cluster mates, conflicts listed,
 merged report rescored, close-as-duplicate drafts. plan
 only, nothing is closed.
+--bulk-preview dry-runs bulk-filing the batch into Jira:
+would-create tickets vs held with reasons (duplicate,
+secret-looking text, exact already-in-Jira match via
+--existing, quality below --min-quality). creates nothing.
 --jira-diff existing.json diffs the batch against a
 snapshot of existing Jira issues ([{jiraKey,title,priority,
 labels,status,assignee}]): create / update / unchanged /
@@ -505,6 +510,24 @@ function siblingMd(r) {
   return lines.join("\n") + "\n";
 }
 
+function bulkPreviewMd(r) {
+  const s = r.summary;
+  const lines = [`# jira bulk preview: would create ${s.wouldCreate}, ` +
+    `held ${s.held} of ${s.reports} report(s)` +
+    (r.projectKey ? ` in ${r.projectKey}` : " (no project key)") +
+    (r.asOf ? `, as of ${r.asOf}` : ""), "", "## would create", ""];
+  for (const w of r.wouldCreate)
+    lines.push(`- #${w.index} ${w.severity} ${w.score} ${mdCell(w.summary)}` +
+      ` [${w.priority}]` + (w.clusterSize > 1 ? ` (cluster of ${w.clusterSize})` : ""));
+  if (!r.wouldCreate.length) lines.push("- nothing");
+  lines.push("", "## held", "");
+  for (const h of r.held)
+    lines.push(`- #${h.index} ${mdCell(h.title)}: ${h.reasons.map(mdCell).join("; ")}`);
+  if (!r.held.length) lines.push("- nothing");
+  if (r.warnings.length) lines.push("", ...r.warnings.map(w => `- warning: ${mdCell(w)}`));
+  return lines.join("\n") + "\n";
+}
+
 const [cmd, ...rest] = process.argv.slice(2);
 if (!cmd || cmd === "--help" || cmd === "-h" || cmd === "help") {
   process.stdout.write(HELP);
@@ -524,6 +547,7 @@ let jiraDiffFile = null;
 let mergePlanFlag = false;
 let redactionFlag = false;
 let siblingsFlag = false, minGroup;
+let bulkFlag = false, existingFile = null, minQuality;
 for (let i = 0; i < rest.length; i++) {
   const a = rest[i];
   if (a === "--as-of") asOf = rest[++i] ?? fail("--as-of needs a date", 2);
@@ -555,6 +579,9 @@ for (let i = 0; i < rest.length; i++) {
   else if (a === "--redaction-check") redactionFlag = true;
   else if (a === "--siblings") siblingsFlag = true;
   else if (a === "--min-group") minGroup = rest[++i] ?? fail("--min-group needs a number", 2);
+  else if (a === "--bulk-preview") bulkFlag = true;
+  else if (a === "--existing") existingFile = rest[++i] ?? fail("--existing needs an existing.json file", 2);
+  else if (a === "--min-quality") minQuality = rest[++i] ?? fail("--min-quality needs a number 0-100", 2);
   else if (a.startsWith("--")) fail(`unknown option: ${a}`, 2);
   else if (!file) file = a;
   else fail(`unexpected argument: ${a}`, 2);
@@ -572,32 +599,38 @@ if (cmd === "trend" && asOf)
   fail("trend snapshots carry their own asOf each, drop --as-of", 2);
 if (compareFile && cmd !== "batch") fail("--compare only works with batch", 2);
 if (includeSuppressed && cmd !== "batch") fail("--include-suppressed only works with batch (SARIF input)", 2);
-if ((format === "sarif" || format === "jira-csv" || format === "report" || ownersFile || capacity !== undefined || exceptionsFile || quality || slaForecastFlag || componentRiskFlag || exposureFlag || notifyFlag || jiraDiffFile || mergePlanFlag || redactionFlag || siblingsFlag) && compareFile)
+if ((format === "sarif" || format === "jira-csv" || format === "report" || ownersFile || capacity !== undefined || exceptionsFile || quality || slaForecastFlag || componentRiskFlag || exposureFlag || notifyFlag || jiraDiffFile || mergePlanFlag || redactionFlag || siblingsFlag || bulkFlag) && compareFile)
   fail(`--format ${format} exports one batch, --compare diffs two: drop one`, 2);
 if (keepDuplicates && format !== "sarif" && format !== "jira-csv")
   fail("--keep-duplicates only applies to --format sarif/jira-csv", 2);
 if (includeClosed && cmd !== "batch")
   fail("--include-closed only works with batch (CSV input)", 2);
-if (projectKey && format !== "jira-csv")
-  fail("--project-key only applies to --format jira-csv", 2);
-if ((ownersFile || capacity !== undefined || exceptionsFile || quality || slaForecastFlag || componentRiskFlag || exposureFlag || notifyFlag || jiraDiffFile || mergePlanFlag || redactionFlag || siblingsFlag) && cmd !== "batch")
+if (projectKey && format !== "jira-csv" && !bulkFlag)
+  fail("--project-key only applies to --format jira-csv / --bulk-preview", 2);
+if ((ownersFile || capacity !== undefined || exceptionsFile || quality || slaForecastFlag || componentRiskFlag || exposureFlag || notifyFlag || jiraDiffFile || mergePlanFlag || redactionFlag || siblingsFlag || bulkFlag) && cmd !== "batch")
   fail("--owners/--capacity/--exceptions/--quality/--sla-forecast/--component-risk/--exposure/--notify/--jira-diff/--merge-plan/--redaction-check/--siblings only work with batch", 2);
 {
   const modes = [capacity !== undefined, exceptionsFile, quality,
     slaForecastFlag, componentRiskFlag, exposureFlag, notifyFlag,
-    jiraDiffFile, mergePlanFlag, redactionFlag, siblingsFlag].filter(Boolean).length;
+    jiraDiffFile, mergePlanFlag, redactionFlag, siblingsFlag, bulkFlag].filter(Boolean).length;
   if (modes > 1 || (ownersFile && modes === 0 ? false :
       ownersFile && !notifyFlag && !jiraDiffFile && modes > 0))
     fail("--owners assigns (or groups --notify / --jira-diff), --capacity plans, --exceptions checks the register, --quality grades reports, --sla-forecast forecasts breaches, --component-risk ranks components, --exposure counts reachability, --notify builds payloads, --jira-diff diffs Jira, --merge-plan plans merges, --redaction-check scans for secrets, --siblings groups patterns: one at a time, --owners with --notify/--jira-diff excepted", 2);
 }
 if ((channel !== undefined || minSeverity !== undefined || maxPerOwner !== undefined) && !notifyFlag)
   fail("--channel/--min-severity/--max-per-owner only apply to --notify", 2);
-if ((quality || slaForecastFlag || componentRiskFlag || exposureFlag || notifyFlag || jiraDiffFile || mergePlanFlag || redactionFlag || siblingsFlag) && format === "report")
+if ((quality || slaForecastFlag || componentRiskFlag || exposureFlag || notifyFlag || jiraDiffFile || mergePlanFlag || redactionFlag || siblingsFlag || bulkFlag) && format === "report")
   fail("--quality/--sla-forecast/--component-risk/--exposure/--notify/--jira-diff/--merge-plan/--redaction-check/--siblings grade/forecast/rank/count/notify/diff/merge/scan/group, --format report writes the weekly: drop one", 2);
-if ((ownersFile || capacity !== undefined || exceptionsFile || quality || slaForecastFlag || componentRiskFlag || exposureFlag || notifyFlag || jiraDiffFile || mergePlanFlag || redactionFlag || siblingsFlag) && !["json", "md"].includes(format))
+if ((ownersFile || capacity !== undefined || exceptionsFile || quality || slaForecastFlag || componentRiskFlag || exposureFlag || notifyFlag || jiraDiffFile || mergePlanFlag || redactionFlag || siblingsFlag || bulkFlag) && !["json", "md"].includes(format))
   fail("--owners/--capacity/--exceptions/--quality/--sla-forecast/--component-risk/--exposure/--notify/--jira-diff/--merge-plan/--redaction-check/--siblings output json or md", 2);
 if (slaForecastFlag && !asOf)
   fail("--sla-forecast needs --as-of YYYY-MM-DD (forecast from a date you pass, not the clock)", 2);
+if (existingFile && !bulkFlag)
+  fail("--existing only applies to --bulk-preview (diffing is --jira-diff)", 2);
+if (minQuality !== undefined && !bulkFlag)
+  fail("--min-quality only applies to --bulk-preview", 2);
+if (minQuality !== undefined && !(Number(minQuality) >= 0 && Number(minQuality) <= 100))
+  fail(`invalid --min-quality: ${minQuality} (0-100)`, 2);
 if (minGroup !== undefined && !siblingsFlag)
   fail("--min-group only applies to --siblings", 2);
 if (minGroup !== undefined && !(Number(minGroup) >= 2))
@@ -744,7 +777,7 @@ try {
       fail("--include-suppressed only applies to SARIF input", 2);
     if (includeClosed && !afterSide.csv)
       fail("--include-closed only applies to CSV input", 2);
-    if (format === "report" || ownersFile || capacity !== undefined || exceptionsFile || quality || slaForecastFlag || componentRiskFlag || exposureFlag || notifyFlag || jiraDiffFile || mergePlanFlag || redactionFlag || siblingsFlag) {
+    if (format === "report" || ownersFile || capacity !== undefined || exceptionsFile || quality || slaForecastFlag || componentRiskFlag || exposureFlag || notifyFlag || jiraDiffFile || mergePlanFlag || redactionFlag || siblingsFlag || bulkFlag) {
       let owners, exceptions, existing;
       if (ownersFile) {
         try { owners = JSON.parse(readFileSync(ownersFile, "utf8")); }
@@ -758,16 +791,21 @@ try {
         if (!Array.isArray(exceptions))
           fail(`exceptions file ${exceptionsFile} must be a JSON array or {"exceptions": [...]}`);
       }
-      if (jiraDiffFile) {
+      if (jiraDiffFile || existingFile) {
         try {
-          const parsed = JSON.parse(readFileSync(jiraDiffFile, "utf8"));
+          const parsed = JSON.parse(readFileSync(jiraDiffFile || existingFile, "utf8"));
           existing = Array.isArray(parsed) ? parsed : parsed?.existing;
-        } catch (e) { fail(`cannot read existing file ${jiraDiffFile}: ${e.message}`); }
+        } catch (e) { fail(`cannot read existing file ${jiraDiffFile || existingFile}: ${e.message}`); }
         if (!Array.isArray(existing))
-          fail(`existing file ${jiraDiffFile} must be a JSON array or {"existing": [...]}`);
+          fail(`existing file ${jiraDiffFile || existingFile} must be a JSON array or {"existing": [...]}`);
       }
       const out = format === "report"
         ? exportReport({ reports, ...(asOf ? { asOf } : {}) })
+        : bulkFlag
+          ? jiraBulkPreview({ reports, ...(existing ? { existing } : {}),
+              ...(projectKey ? { projectKey } : {}),
+              ...(minQuality !== undefined ? { minQuality: Number(minQuality) } : {}),
+              ...(asOf ? { asOf } : {}) })
         : siblingsFlag
           ? siblingPatterns({ reports, ...(asOf ? { asOf } : {}),
               ...(minGroup !== undefined ? { minGroupSize: Number(minGroup) } : {}) })
@@ -820,6 +858,8 @@ try {
         if (g.top) g.top.index = remap(g.top.index);
       }
       for (const x of out.results || []) x.index = remap(x.index);
+      for (const x of [...(out.wouldCreate || []), ...(out.held || [])])
+        x.index = remap(x.index);
       for (const x of out.payloads || []) x.indices = x.indices.map(remap);
       for (const p of out.patterns || [])
         for (const m of p.members) {
@@ -838,7 +878,8 @@ try {
         for (const m of e.matches) m.index = remap(m.index);
       for (const r of out.reminders || []) r.matches = r.matches.map(remap);
       process.stdout.write(format === "report" ? out.markdown
-        : format === "md" ? (siblingsFlag ? siblingMd(out)
+        : format === "md" ? (bulkFlag ? bulkPreviewMd(out)
+          : siblingsFlag ? siblingMd(out)
           : redactionFlag ? redactionMd(out)
           : mergePlanFlag ? mergePlanMd(out)
           : jiraDiffFile ? jiraDiffMd(out)

@@ -129,7 +129,7 @@ test("local MCP: exposure_summary listed and callable", () => {
   assert.equal(res.status, 0, res.stderr);
   const replies = res.stdout.trim().split("\n").map(l => JSON.parse(l));
   const names = replies[0].result.tools.map(t => t.name);
-  assert.equal(names.length, 27);
+  assert.equal(names.length, 28);
   assert.ok(names.includes("exposure_summary"));
   assert.match(replies[1].result.content[0].text, /"openDoor": 1/);
 });

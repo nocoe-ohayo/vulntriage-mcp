@@ -1,5 +1,20 @@
 # changelog
 
+## 3.25.0
+
+- 28th tool `jira-bulk-preview`: dry run before bulk
+  filing. would-create tickets (summary/priority/labels)
+  vs held with reasons: duplicate cluster members,
+  secret-looking reports, exact already-in-Jira id/title
+  matches, quality below `minQuality`. creates nothing
+- local MCP: every tool now declares `outputSchema` +
+  `title`, and `tools/call` returns `structuredContent`
+  next to the text, same object
+- cli: `batch reports.json --bulk-preview
+  [--existing existing.json] [--project-key SEC]
+  [--min-quality N]`
+- 276 tests
+
 ## 3.24.0
 
 - EPSS/KEV threat intel, optional report fields:

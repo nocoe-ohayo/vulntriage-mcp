@@ -29,6 +29,7 @@ export const jiraUpdateDiffAction = handlers.jiraUpdateDiffAction;
 export const duplicateMergePlanAction = handlers.duplicateMergePlanAction;
 export const redactionCheckAction = handlers.redactionCheckAction;
 export const siblingPatternsAction = handlers.siblingPatternsAction;
+export const jiraBulkPreviewAction = handlers.jiraBulkPreviewAction;
 
 export async function generateJiraIssueAction(payload) {
   return handlers.generateJiraIssueAction(payload, (body) =>
