@@ -126,6 +126,35 @@ tests check known vectors. 3.1 `AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H` = 9.8. 4.0 
 
 want 4.0? pass `cvssVersion: "4.0"` to `export-cvss`. or just give `CVSS:4.0/…` vector. it figures out.
 
+## EPSS / KEV part
+
+optional. report can carry `cveId`, `epssScore`, `epssPercentile`,
+`inKev`, `kevDueDate`, `knownRansomwareUse`. none given, score
+same as before, byte for byte.
+
+EPSS is FIRST probability of exploitation in next 30 days.
+tiered boost, max +10. probability is not severity, so it
+does not get to run the whole score.
+
+KEV is CISA known-exploited list. listed = already exploited
+in the wild, so score floors at 65 (High), SLA caps at
+14 days. known ransomware use: +10, floor 75, SLA 7 days.
+CISA due date earlier than our SLA date? CISA date wins.
+
+dirty values (epss "banana", inKev "maybe") get ignored with
+a warning, not a crash. out of range gets clamped, said so.
+
+fetch helper in `src/lib/threat-intel.js`. real APIs, no key:
+FIRST EPSS + CISA KEV catalog JSON. network down = reports
+unchanged + note. no made-up numbers. try it:
+
+```bash
+node examples/threat-intel.js CVE-2021-44228
+```
+
+core stays pure, no network in scoring. Forge manifest
+unchanged, still 27 tools, fields ride along on reports.
+
 ## duplicate part
 
 tokenize title/summary/component. camelCase split. package name split. stopwords dropped. chinese use `Intl.Segmenter` + character bigrams. then token Jaccard.
@@ -156,7 +185,7 @@ but honest: set is synthetic. i authored it. regression benchmark. not held-out 
 no Atlassian account need. Node.js ≥ 20.
 
 ```bash
-npm test            # 258 unit tests. CVSS vectors, handlers, MCP smoke, dedupe eval, CLI, fuzz
+npm test            # 271 unit tests. CVSS vectors, handlers, MCP smoke, dedupe eval, CLI, fuzz
 npm run demo        # 5 example reports, messy on purpose. score, dup check, queue, jira draft head, week-later compare, sarif import + export
 npm run mcp:local   # stdio MCP server. point MCP client at it
 npm run eval:dedupe # precision/recall on 40 labelled pairs
@@ -324,7 +353,7 @@ then Jira: Ask Rovo → Create agent → Add tools → Connected apps → VulnTr
 
 ask same thing: *"Score this report: exported ContactsProvider, no permission guard, high impact, functional exploit."*
 
-version: `package.json` is 3.23.0 now, local build with 27 tools (latest: `sibling-patterns`) + CLI. deployed Forge version is still 3.2.1, 7-tool build, until next `forge deploy`. Forge assigns own deployment version every `forge deploy`. console may show newer number after redeploy, until package.json bump. `manifest.yml` tool surface is source of truth.
+version: `package.json` is 3.24.0 now, local build with 27 tools (latest: `sibling-patterns`) + CLI. deployed Forge version is still 3.2.1, 7-tool build, until next `forge deploy`. Forge assigns own deployment version every `forge deploy`. console may show newer number after redeploy, until package.json bump. `manifest.yml` tool surface is source of truth.
 
 ## limits, say it straight
 

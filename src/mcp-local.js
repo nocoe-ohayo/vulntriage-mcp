@@ -23,6 +23,16 @@ const reportProps = {
   persistent: bool("Effect persists"),
   reportedAt: str("ISO date reported, e.g. 2026-12-23 (score returns SLA due date)"),
   affectedVersions: { type: "number", description: "Affected version count" },
+  // 威胁情报，全可选。值从 EPSS/KEV 查（src/lib/threat-intel.js
+  // 有抓取 helper），没给就按老样子打分。
+  cveId: str("CVE id, e.g. CVE-2021-44228"),
+  epssScore: { type: "number", minimum: 0, maximum: 1,
+    description: "FIRST EPSS 30-day exploitation probability 0-1" },
+  epssPercentile: { type: "number", minimum: 0, maximum: 1,
+    description: "EPSS percentile 0-1" },
+  inKev: bool("Listed in CISA Known Exploited Vulnerabilities catalog"),
+  kevDueDate: str("CISA KEV remediation due date, ISO e.g. 2022-05-03"),
+  knownRansomwareUse: bool("KEV known ransomware campaign use"),
 };
 const schema = (properties, required = []) =>
   ({ type: "object", properties, ...(required.length ? { required } : {}) });

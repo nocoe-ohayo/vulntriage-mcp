@@ -1,5 +1,27 @@
 # changelog
 
+## 3.24.0
+
+- EPSS/KEV threat intel, optional report fields:
+  `cveId`, `epssScore`, `epssPercentile`, `inKev`,
+  `kevDueDate`, `knownRansomwareUse`. none given =
+  output identical to before. EPSS tiered boost,
+  max +10. KEV listed floors score at 65 and caps
+  SLA at 14 days; known ransomware use +10, floor
+  75, SLA 7 days; earlier CISA due date wins.
+  dirty values ignored/clamped with a warning,
+  never a crash
+- `src/lib/threat-intel.js`: fetch + merge helper
+  for the real FIRST EPSS API and CISA KEV catalog
+  JSON, no key needed. a source being down leaves
+  reports unchanged with a note, no invented
+  numbers. parsing is pure, tested offline on
+  fixtures. `node examples/threat-intel.js
+  CVE-2021-44228` runs the whole path live
+- local MCP report schema carries the new optional
+  fields. still 27 tools, manifest/Forge untouched
+- 271 tests
+
 ## 3.23.0
 
 - local MCP `tools/list` now carries annotations.

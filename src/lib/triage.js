@@ -10,7 +10,7 @@ const EXPLOITABILITY = { theoretical: 0.3, poc: 0.6, functional: 0.85, weaponize
 export const MAX_BATCH = 100;
 // SARIF driver / MCP serverInfo 报的版本，跟 package.json 一起 bump，
 // test 里盯着两边对齐，别只改一边。
-export const VERSION = "3.23.0";
+export const VERSION = "3.24.0";
 const MAX_OUT = 50; // pairs/matches 最多回 50 条，100 条全同就是 4950 对，全塞回去 agent 上下文先爆了
 const MAX_TITLE = 255;      // Jira summary 上限就是 255
 const MAX_SUMMARY = 5000;   // description 里 summary 段的截断
@@ -649,9 +649,48 @@ function parseIsoDate(raw, field) {
 }
 const hasField = (input, f) => input[f] !== undefined && input[f] !== null && input[f] !== "";
 
+// ---- EPSS / KEV 威胁情报（可选）----
+// 调用方给了才算，没给输出跟以前一字不差。情报字段是外面喂的，
+// 脏数据只忽略/钳制 + warning，不抛错把整批 triage 带崩。
+// EPSS 是 FIRST 的 30 天被利用概率，KEV 是 CISA 已知被利用清单；
+// 抓取在 src/lib/threat-intel.js，核心还是纯函数不碰网络。
+function threatIntel(input, warnings) {
+  const ti = {};
+  if (hasField(input, "cveId")) {
+    const id = String(input.cveId).trim().toUpperCase();
+    if (/^CVE-\d{4}-\d{4,}$/.test(id)) ti.cveId = id;
+    else warnings.push(`cveId ignored: ${echo(input.cveId)} is not a CVE id`);
+  }
+  for (const f of ["epssScore", "epssPercentile"]) {
+    if (!hasField(input, f)) continue;
+    const raw = input[f];
+    const n = typeof raw === "number" || typeof raw === "string" ? Number(raw) : NaN;
+    if (!Number.isFinite(n)) { warnings.push(`${f} ignored: not a number`); continue; }
+    const clamped = Math.max(0, Math.min(1, n));
+    if (clamped !== n) warnings.push(`${f} clamped to ${clamped} (was ${echo(raw)}, expected 0-1)`);
+    ti[f] = clamped;
+  }
+  for (const f of ["inKev", "knownRansomwareUse"]) {
+    if (!hasField(input, f)) continue;
+    try { ti[f] = parseBool(input[f], f); }
+    catch { warnings.push(`${f} ignored: expected boolean`); }
+  }
+  if (hasField(input, "kevDueDate")) {
+    try { ti.kevDueDate = parseIsoDate(input.kevDueDate, "kevDueDate").day; }
+    catch { warnings.push(`kevDueDate ignored: not an ISO date`); }
+  }
+  return Object.keys(ti).length ? ti : null;
+}
+// EPSS 加分封顶 +10，分档写死方便对账：概率不是严重度，
+// 别让它一个人把 Low 抬成 Critical。
+function epssPoints(epss) {
+  return epss >= 0.9 ? 10 : epss >= 0.5 ? 7 : epss >= 0.1 ? 4 : epss >= 0.01 ? 2 : 0;
+}
+
 export function scoreVuln(rawInput = {}) {
   const input = expandFlags(rawInput);
   const reasons = []; // 给人看的加分流水
+  const warnings = [];
   let score = 0;
   const impactKey = enumValue(IMPACT, input.impact, "medium", "impact");
   const impact = IMPACT[impactKey];
@@ -670,6 +709,13 @@ export function scoreVuln(rawInput = {}) {
   if (persistent) { score += 5; reasons.push("persistence: +5"); }
   const versions = parseCount(input.affectedVersions, "affectedVersions");
   if (versions !== undefined && versions >= 3) { score += 5; reasons.push("wide version range: +5"); }
+  const ti = threatIntel(input, warnings);
+  if (ti?.epssScore !== undefined) {
+    const pts = epssPoints(ti.epssScore);
+    score += pts;
+    reasons.push(`EPSS ${ti.epssScore}${ti.epssPercentile !== undefined ? ` (percentile ${ti.epssPercentile})` : ""}: +${pts}`);
+  }
+  if (ti?.knownRansomwareUse) { score += 10; reasons.push("known ransomware use (KEV): +10"); }
   score = Math.max(0, Math.min(100, Math.round(score)));
   // impact 档位封顶：以前只封了 none，low 还能靠布尔拉满堆到 High、
   // medium 堆到 Critical，跟同输入导出的 CVSS CIA（L/N/N）并排打脸。
@@ -679,8 +725,16 @@ export function scoreVuln(rawInput = {}) {
     reasons.push(`impact ${impactKey}: score capped at ${CAP[impactKey]} (was ${score})`);
     score = CAP[impactKey];
   }
+  // KEV 在册 = 已知被真利用，不再是理论分。保底 High（勒索用过
+  // 保底 75），impact 封顶也压不住它，理由写进流水。
+  if (ti?.inKev) {
+    const floor = ti.knownRansomwareUse ? 75 : 65;
+    if (score < floor) {
+      reasons.push(`CISA KEV listed: score floored at ${floor} (was ${score})`);
+      score = floor;
+    } else reasons.push("CISA KEV listed: known exploited, floor already met");
+  }
   // 字段矛盾标注：不改分，但让看的人知道输入本身对不上
-  const warnings = [];
   if (privEsc && (impactKey === "none" || impactKey === "low"))
     warnings.push(`privilegeEscalation=true but impact=${impactKey}: escalation usually implies at least medium impact`);
   if (persistent && impactKey === "none")
@@ -691,13 +745,30 @@ export function scoreVuln(rawInput = {}) {
       String(input.privilegesRequired).trim().toUpperCase() === "N")
     warnings.push("permissionGuard=true but privilegesRequired=None");
   const sev = score >= 85 ? "Critical" : score >= 65 ? "High" : score >= 40 ? "Medium" : score >= 20 ? "Low" : "Informational";
-  const slaDays = { Critical: 7, High: 30, Medium: 90, Low: 180, Informational: 365 }[sev];
+  let slaDays = { Critical: 7, High: 30, Medium: 90, Low: 180, Informational: 365 }[sev];
+  // KEV 的 SLA 别按普通 High 给 30 天：CISA 给联邦机构的期限
+  // 本来就短，这里封顶 14 天，勒索用过封顶 7 天。
+  if (ti?.inKev || ti?.knownRansomwareUse) {
+    const cap = ti.knownRansomwareUse ? 7 : 14;
+    if (slaDays > cap) {
+      reasons.push(`KEV SLA capped at ${cap} days (was ${slaDays})`);
+      slaDays = cap;
+    }
+  }
   // 给了 reportedAt 就把到期日算出来，省得 triage 的人自己数日子。
   // 只认 ISO 日期/时间，别的格式直接报错，不猜时区不猜月日顺序。
   let sla = null;
   if (hasField(input, "reportedAt")) {
     const reported = parseIsoDate(input.reportedAt, "reportedAt");
-    const due = reported.time + slaDays * 86400000;
+    let due = reported.time + slaDays * 86400000;
+    // CISA 的 dueDate 比我们算的还早，就按 CISA 的来，别自欺欺人
+    if (ti?.inKev && ti.kevDueDate) {
+      const kevDue = parseIsoDate(ti.kevDueDate, "kevDueDate").time;
+      if (kevDue < due) {
+        reasons.push(`KEV due date ${ti.kevDueDate} is earlier than SLA due date, using it`);
+        due = kevDue;
+      }
+    }
     sla = { reportedAt: reported.day,
       dueDate: new Date(due).toISOString().slice(0, 10) };
     // asOf 是调用方给的"今天"。核心不读系统时钟，不然同样的输入
@@ -744,6 +815,7 @@ export function scoreVuln(rawInput = {}) {
   if (ui === "P" || ui === "A") for31.userInteraction = "R";
   if (ui === "R") for40.userInteraction = "P";
   return { score, severity: sev, slaDays, ...(sla ? { sla } : {}),
+    ...(ti ? { threatIntel: ti } : {}),
     completeness, bountyBandUSD, reasons, warnings,
     componentClass: classifyComponent(input).class,
     cwe: mapCwe(input),

@@ -126,6 +126,34 @@ BSD-2-Clause。加插值。
 想要 4.0？给 `export-cvss` 传 `cvssVersion: "4.0"`。
 或者直接给 `CVSS:4.0/…` 向量。它自己认。
 
+## EPSS / KEV 部分
+
+可选。报告可以带 `cveId`、`epssScore`、`epssPercentile`、
+`inKev`、`kevDueDate`、`knownRansomwareUse`。一个都不给，
+分数跟以前一字不差。
+
+EPSS 是 FIRST 给的未来 30 天被利用概率。分档加分，
+最多 +10。概率不是严重度，不让它一个人说了算。
+
+KEV 是 CISA 已知被利用清单。在册 = 已经在野被打了，
+分数保底 65（High），SLA 封顶 14 天。已知勒索软件用过：
++10，保底 75，SLA 7 天。CISA 的 due date 比我们算的
+还早？按 CISA 的来。
+
+脏值（epss 传 "banana"、inKev 传 "maybe"）忽略 + warning，
+不崩。超范围钳制，流水里写明。
+
+抓取 helper 在 `src/lib/threat-intel.js`。真接口，不要 key：
+FIRST EPSS + CISA KEV 清单 JSON。没网 = 报告原样 + note。
+不编数字。试一下：
+
+```bash
+node examples/threat-intel.js CVE-2021-44228
+```
+
+核心还是纯函数，打分不碰网络。Forge manifest 没动，
+还是 27 个工具，字段跟着报告走。
+
 ## 查重部分
 
 token 化 title/summary/component。camelCase 切。包名切。
@@ -167,7 +195,7 @@ en–en、zh–zh、zh–en。难负例在里面。
 不需要 Atlassian 账号。Node.js ≥ 20。
 
 ```bash
-npm test            # 258 个单元测试。CVSS 向量、handler、MCP 冒烟、查重 eval、CLI、模糊输入
+npm test            # 271 个单元测试。CVSS 向量、handler、MCP 冒烟、查重 eval、CLI、模糊输入
 npm run demo        # 5 份示例报告，故意乱的。打分、查重、队列、jira 草稿头、SARIF 导入+导出
 npm run mcp:local   # stdio MCP server。把 MCP 客户端指过来
 npm run eval:dedupe # 40 对标注的 precision/recall
@@ -332,7 +360,7 @@ forge install --site <your-site>.atlassian.net --product Jira -e production
 
 问同样的事：*"Score this report: exported ContactsProvider, no permission guard, high impact, functional exploit."*
 
-版本：`package.json` 现在 3.23.0，本地版 27 个工具（最新 `sibling-patterns`）加 CLI。线上 Forge 还是 3.2.1 的 7 工具版，下次 `forge deploy` 才上去。
+版本：`package.json` 现在 3.24.0，本地版 27 个工具（最新 `sibling-patterns`）加 CLI。线上 Forge 还是 3.2.1 的 7 工具版，下次 `forge deploy` 才上去。
 跟部署的 Forge 版本走，7 工具构建。Forge 每次 `forge deploy`
 分配自己的部署版本号。重新部署后 console 可能显示更新的
 数字，直到 package.json 升。`manifest.yml` 的工具面是事实来源。
