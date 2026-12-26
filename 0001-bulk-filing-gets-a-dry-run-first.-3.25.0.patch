@@ -1,0 +1,1012 @@
+From 8cae55b2055d315751adb06c05710ef98121bd77 Mon Sep 17 00:00:00 2001
+From: nocoe-ohayo <lzi887659@gmail.com>
+Date: Sat, 26 Dec 2026 08:51:24 +0000
+Subject: [PATCH] bulk filing gets a dry run first. 3.25.0
+
+---
+ CHANGELOG.md         |  15 ++++++
+ README.md            |  26 +++++++---
+ README.zh-CN.md      |  15 +++---
+ manifest.yml         |  20 ++++++++
+ package-lock.json    |   4 +-
+ package.json         |   2 +-
+ src/cli.js           |  69 ++++++++++++++++++++------
+ src/handlers.js      |  10 +++-
+ src/index.js         |   1 +
+ src/lib/triage.js    | 114 ++++++++++++++++++++++++++++++++++++++++++-
+ src/mcp-local.js     |  37 +++++++++++---
+ test/round12.test.js |   2 +-
+ test/round13.test.js |   2 +-
+ test/round14.test.js |   2 +-
+ test/round15.test.js |   2 +-
+ test/round16.test.js |   2 +-
+ test/round17.test.js |   2 +-
+ test/round18.test.js |   2 +-
+ test/round21.test.js |   2 +-
+ test/round25.test.js |  15 +++---
+ test/round27.test.js | 103 ++++++++++++++++++++++++++++++++++++++
+ test/triage.test.js  |   4 +-
+ 22 files changed, 393 insertions(+), 58 deletions(-)
+ create mode 100644 test/round27.test.js
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index d994856..6440907 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,5 +1,20 @@
+ # changelog
+ 
++## 3.25.0
++
++- 28th tool `jira-bulk-preview`: dry run before bulk
++  filing. would-create tickets (summary/priority/labels)
++  vs held with reasons: duplicate cluster members,
++  secret-looking reports, exact already-in-Jira id/title
++  matches, quality below `minQuality`. creates nothing
++- local MCP: every tool now declares `outputSchema` +
++  `title`, and `tools/call` returns `structuredContent`
++  next to the text, same object
++- cli: `batch reports.json --bulk-preview
++  [--existing existing.json] [--project-key SEC]
++  [--min-quality N]`
++- 276 tests
++
+ ## 3.24.0
+ 
+ - EPSS/KEV threat intel, optional report fields:
+diff --git a/README.md b/README.md
+index daaf16c..d73e2cb 100644
+--- a/README.md
++++ b/README.md
+@@ -19,7 +19,7 @@ bro it's the same bug. three tickets. and people still argue severity. nobody wr
+ 
+ i do android security stuff. finding bug is ok. triage is the annoying part. so i built this for Codegeist 2026. Apps for Software Teams. also going for Atlassian MCP bonus.
+ 
+-27 MCP tools. Rovo agent call them inside Jira. score report. check duplicate. do CVSS. draft jira issue.
++28 MCP tools. Rovo agent call them inside Jira. score report. check duplicate. do CVSS. draft jira issue.
+ 
+ scoring is rules. i wrote them. not LLM. same report, same score, every time. and it tells you why. which factor push score up, which push down. you disagree? fine. at least you see why.
+ 
+@@ -78,7 +78,7 @@ date is pinned in the script. core never reads the clock.
+ 
+ ## tools
+ 
+-Forge `rovo:mcp` module. 27 tools.
++Forge `rovo:mcp` module. 28 tools.
+ 
+ | Tool | what it do |
+ |---|---|
+@@ -111,6 +111,7 @@ Forge `rovo:mcp` module. 27 tools.
+ | `duplicate-merge-plan` | batch in, merge plan per duplicate cluster out. keep the highest-scored one. fields it is missing get filled from cluster mates, source named. conflicting fields listed, human decides, title rewording is not a conflict. earliest `reportedAt` wins, widest version range wins. merged report rescored. close-as-duplicate drafts included. plan only, closes nothing |
+ | `redaction-check` | batch in, secret/PII scan out, before the reports go to a vendor or a weekly post. private keys, AWS keys, JWTs, bearer tokens, URL credentials, named secrets, emails, long hex, IPs. values masked, never echoed back, title hits replaced too. verdict per report: do-not-share / review / shareable. already-redacted text stays clean. pattern scan only, clean scan is not proof |
+ | `sibling-patterns` | batch in, pattern groups out. unique reports (duplicates already collapsed) grouped by component class + top CWE. different bugs, same root-cause shape. shared concepts, severity mix, distinct components, audit hint for the sibling components. no CWE candidate = counted, not forced into a group. leads, not proof the siblings are vulnerable |
++| `jira-bulk-preview` | batch in, bulk-filing dry run out: would-create tickets (summary/priority/labels) vs held with reasons. duplicate cluster members held, secret-looking reports held (filing them copies the secret into Jira), exact already-in-Jira id/title held, quality below `minQuality` held. creates nothing, filing stays your explicit step |
+ 
+ score looks at: impact, exploitability, exported without permission, user interaction, privilege escalation, persistence, version spread.
+ 
+@@ -152,8 +153,8 @@ unchanged + note. no made-up numbers. try it:
+ node examples/threat-intel.js CVE-2021-44228
+ ```
+ 
+-core stays pure, no network in scoring. Forge manifest
+-unchanged, still 27 tools, fields ride along on reports.
++core stays pure, no network in scoring. EPSS/KEV fields
++just ride along on reports, no extra tool for them.
+ 
+ ## duplicate part
+ 
+@@ -180,18 +181,27 @@ measured on 40 pairs. i labelled them. 20 duplicate, 20 distinct. en–en, zh–
+ 
+ but honest: set is synthetic. i authored it. regression benchmark. not held-out proof.
+ 
++## bulk filing, dry run first
++
++before 30 reports become 30 Jira tickets, preview it.
++`jira-bulk-preview` on a 4-report batch (one good, its
++duplicate, one with a live-looking bearer token in the
++summary, one already filed): would create 1, held 3,
++each held one says why. the secret itself never shows
++up in the preview. creates nothing.
++
+ ## try locally
+ 
+ no Atlassian account need. Node.js ≥ 20.
+ 
+ ```bash
+-npm test            # 271 unit tests. CVSS vectors, handlers, MCP smoke, dedupe eval, CLI, fuzz
++npm test            # 276 unit tests. CVSS vectors, handlers, MCP smoke, dedupe eval, CLI, fuzz
+ npm run demo        # 5 example reports, messy on purpose. score, dup check, queue, jira draft head, week-later compare, sarif import + export
+ npm run mcp:local   # stdio MCP server. point MCP client at it
+ npm run eval:dedupe # precision/recall on 40 labelled pairs
+ ```
+ 
+-name thing: Forge/Rovo tools use hyphens. `score-vuln`. that's Forge action-key style. local MCP use underscores. `score_vuln`. normal MCP convention. same 27 tools. same functions. spelling different only.
++name thing: Forge/Rovo tools use hyphens. `score-vuln`. that's Forge action-key style. local MCP use underscores. `score_vuln`. normal MCP convention. same 28 tools. same functions. spelling different only.
+ 
+ ## command line, for humans
+ 
+@@ -353,7 +363,7 @@ then Jira: Ask Rovo → Create agent → Add tools → Connected apps → VulnTr
+ 
+ ask same thing: *"Score this report: exported ContactsProvider, no permission guard, high impact, functional exploit."*
+ 
+-version: `package.json` is 3.24.0 now, local build with 27 tools (latest: `sibling-patterns`) + CLI. deployed Forge version is still 3.2.1, 7-tool build, until next `forge deploy`. Forge assigns own deployment version every `forge deploy`. console may show newer number after redeploy, until package.json bump. `manifest.yml` tool surface is source of truth.
++version: `package.json` is 3.25.0 now, local build with 28 tools (latest: `jira-bulk-preview`) + CLI. deployed Forge version is still 3.2.1, 7-tool build, until next `forge deploy`. Forge assigns own deployment version every `forge deploy`. console may show newer number after redeploy, until package.json bump. `manifest.yml` tool surface is source of truth.
+ 
+ ## limits, say it straight
+ 
+@@ -370,7 +380,7 @@ Forge manifest inputs trimmed on purpose. more than 10 inputs, action rejected.
+ ## code layout
+ 
+ ```
+-manifest.yml        rovo:mcp module + 27 actions, write-only jira-work scope
++manifest.yml        rovo:mcp module + 28 actions, write-only jira-work scope
+ src/index.js        Forge entry. wires real Jira create into handlers
+ src/handlers.js     handler logic. JSON-string fallbacks, draft-vs-create gate
+ src/lib/triage.js   pure core. scoring/CVSS/duplicate/remediation. no I/O
+diff --git a/README.zh-CN.md b/README.zh-CN.md
+index 88d9c1e..29d1650 100644
+--- a/README.zh-CN.md
++++ b/README.zh-CN.md
+@@ -22,7 +22,7 @@ bro 这是同一个 bug。三个工单。而且人们还在吵严重程度。
+ 所以我给 Codegeist 2026 做了这个。Apps for Software Teams。
+ 也在冲 Atlassian MCP 奖。
+ 
+-27 个 MCP 工具。Rovo agent 在 Jira 里调它们。给报告打分。
++28 个 MCP 工具。Rovo agent 在 Jira 里调它们。给报告打分。
+ 查重。算 CVSS。起草 jira issue。
+ 
+ 打分是规则。我写的。不是 LLM。同样的报告，同样的分，
+@@ -74,7 +74,7 @@ npm run example
+ 
+ ## 工具
+ 
+-Forge `rovo:mcp` 模块。27 个工具。
++Forge `rovo:mcp` 模块。28 个工具。
+ 
+ | 工具 | 它干啥 |
+ |---|---|
+@@ -107,6 +107,7 @@ Forge `rovo:mcp` 模块。27 个工具。
+ | `duplicate-merge-plan` | 一批报告进，每个重复簇一份合并计划出。留分最高那份。它缺的字段从同簇其它份补，注明来源。字段打架的列出来，人来拍板，标题换说法不算冲突。`reportedAt` 取最早，版本范围取最大。合并完重新打分。带关单话术草稿。只出计划，不真关 |
+ | `redaction-check` | 一批报告进，密钥/PII 扫描出，发给厂商或贴周报之前先过一遍。私钥、AWS key、JWT、bearer token、URL 里带的密码、写明名字的 secret、邮箱、长 hex、IP。值一律打码，绝不回显原文，标题里命中的也替换。逐份 verdict：do-not-share / review / shareable。已经打过码的文本不误报。只是模式扫描，扫干净不等于真干净 |
+ | `sibling-patterns` | 一批报告进，同类扎堆的组出。唯一洞（重复先折叠）按组件类 + top CWE 分组。不同的洞，同一个根因形状。共享概念、严重度构成、涉及几个组件、审计兄弟组件的提示。没 CWE 候选的计数明说，不硬凑组。只是线索，不证明兄弟组件真有洞 |
++| `jira-bulk-preview` | 一批报告进，批量建单干跑出：会建的单（summary/priority/labels）和被拦的（带原因）。重复簇成员拦、带疑似密钥的拦（建进去等于把密钥抄进 Jira）、exact 已在 Jira 的 id/标题拦、质量低于 `minQuality` 的拦。什么都不建，建单还是你明确的那一步 |
+ 
+ 分数看：impact、exploitability、导出没权限、用户交互、
+ 提权、持久化、版本扩散。
+@@ -152,7 +153,7 @@ node examples/threat-intel.js CVE-2021-44228
+ ```
+ 
+ 核心还是纯函数，打分不碰网络。Forge manifest 没动，
+-还是 27 个工具，字段跟着报告走。
++还是 28 个工具，字段跟着报告走。
+ 
+ ## 查重部分
+ 
+@@ -195,7 +196,7 @@ en–en、zh–zh、zh–en。难负例在里面。
+ 不需要 Atlassian 账号。Node.js ≥ 20。
+ 
+ ```bash
+-npm test            # 271 个单元测试。CVSS 向量、handler、MCP 冒烟、查重 eval、CLI、模糊输入
++npm test            # 276 个单元测试。CVSS 向量、handler、MCP 冒烟、查重 eval、CLI、模糊输入
+ npm run demo        # 5 份示例报告，故意乱的。打分、查重、队列、jira 草稿头、SARIF 导入+导出
+ npm run mcp:local   # stdio MCP server。把 MCP 客户端指过来
+ npm run eval:dedupe # 40 对标注的 precision/recall
+@@ -203,7 +204,7 @@ npm run eval:dedupe # 40 对标注的 precision/recall
+ 
+ 命名那事：Forge/Rovo 工具用连字符。`score-vuln`。
+ 那是 Forge action-key 风格。本地 MCP 用下划线。`score_vuln`。
+-正常 MCP 惯例。同样的 27 个工具。同样的函数。只是拼写不同。
++正常 MCP 惯例。同样的 28 个工具。同样的函数。只是拼写不同。
+ 
+ ## 命令行，给人用的
+ 
+@@ -360,7 +361,7 @@ forge install --site <your-site>.atlassian.net --product Jira -e production
+ 
+ 问同样的事：*"Score this report: exported ContactsProvider, no permission guard, high impact, functional exploit."*
+ 
+-版本：`package.json` 现在 3.24.0，本地版 27 个工具（最新 `sibling-patterns`）加 CLI。线上 Forge 还是 3.2.1 的 7 工具版，下次 `forge deploy` 才上去。
++版本：`package.json` 现在 3.25.0，本地版 28 个工具（最新 `jira-bulk-preview`）加 CLI。线上 Forge 还是 3.2.1 的 7 工具版，下次 `forge deploy` 才上去。
+ 跟部署的 Forge 版本走，7 工具构建。Forge 每次 `forge deploy`
+ 分配自己的部署版本号。重新部署后 console 可能显示更新的
+ 数字，直到 package.json 升。`manifest.yml` 的工具面是事实来源。
+@@ -382,7 +383,7 @@ commit 历史里有。
+ ## 代码布局
+ 
+ ```
+-manifest.yml        rovo:mcp 模块 + 27 个 action，只写 jira-work scope
++manifest.yml        rovo:mcp 模块 + 28 个 action，只写 jira-work scope
+ src/index.js        Forge 入口。把真 Jira 创建接进 handler
+ src/handlers.js     handler 逻辑。JSON 字符串回退、草稿 vs 创建闸门
+ src/lib/triage.js   纯核心。打分/CVSS/查重/修复。没 I/O
+diff --git a/manifest.yml b/manifest.yml
+index e3e8e03..59cc816 100644
+--- a/manifest.yml
++++ b/manifest.yml
+@@ -30,6 +30,7 @@ modules:
+         - duplicate-merge-plan
+         - redaction-check
+         - sibling-patterns
++        - jira-bulk-preview
+   action:
+     - key: score-vuln
+       name: Score Android vulnerability
+@@ -474,6 +475,23 @@ modules:
+         reports: { title: Reports JSON array as string, type: string, required: true, description: "JSON array of reports as a string" }
+         asOf: { title: As-of date (ISO, for SLA status), type: string, required: false, description: "ISO date to judge SLA status against, e.g. 2026-12-23" }
+         minGroupSize: { title: Minimum group size, type: number, required: false, description: "Smallest pattern group to return, default 2, range 2-10" }
++    - key: jira-bulk-preview
++      name: Jira bulk-create dry run
++      function: bulkPreviewFn
++      actionVerb: GET
++      description: >
++        Dry-run preview of bulk-filing a batch into Jira:
++        which unique reports would become tickets (summary,
++        priority, labels), which are held and why (duplicate
++        of a cluster representative, secret-looking text,
++        exact already-in-Jira id/title match, quality below
++        minQuality). Creates nothing; filing stays explicit.
++      inputs:
++        reports: { title: Reports JSON array as string, type: string, required: true, description: "JSON array of reports as a string" }
++        existing: { title: Existing Jira issues JSON array as string, type: string, required: false, description: "JSON array of existing issues (jiraKey/title) for exact-match holding" }
++        projectKey: { title: Jira project key, type: string, required: false, description: "Target project, e.g. SEC; preview warns when omitted" }
++        minQuality: { title: Minimum report quality 0-100, type: number, required: false, description: "Hold reports scoring below this on triage-quality; default 0 = hold none" }
++        asOf: { title: As-of date (ISO, for SLA status), type: string, required: false, description: "ISO date to judge SLA status against, e.g. 2026-12-23" }
+   function:
+     - key: scoreVulnFn
+       handler: index.scoreVulnAction
+@@ -529,6 +547,8 @@ modules:
+       handler: index.redactionCheckAction
+     - key: siblingFn
+       handler: index.siblingPatternsAction
++    - key: bulkPreviewFn
++      handler: index.jiraBulkPreviewAction
+ permissions:
+   # 只建单、从不读单，write 就够了（以前还带 read，权限过宽）
+   scopes:
+diff --git a/package-lock.json b/package-lock.json
+index 25551c9..e0ab3b0 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -1,12 +1,12 @@
+ {
+   "name": "vulntriage-mcp",
+-  "version": "3.24.0",
++  "version": "3.25.0",
+   "lockfileVersion": 3,
+   "requires": true,
+   "packages": {
+     "": {
+       "name": "vulntriage-mcp",
+-      "version": "3.24.0",
++      "version": "3.25.0",
+       "license": "MIT",
+       "dependencies": {
+         "@forge/api": "^8.6.1"
+diff --git a/package.json b/package.json
+index a369f7f..5cd648d 100644
+--- a/package.json
++++ b/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "vulntriage-mcp",
+-  "version": "3.24.0",
++  "version": "3.25.0",
+   "description": "vuln triage tools for rovo agents (forge mcp), my codegeist entry",
+   "license": "MIT",
+   "private": true,
+diff --git a/src/cli.js b/src/cli.js
+index e1d9c45..20a1e7c 100755
+--- a/src/cli.js
++++ b/src/cli.js
+@@ -3,7 +3,7 @@
+ // 一份 reports.json 进来，队列出去。json 给脚本，md 贴周报，
+ // csv 扔表格。零依赖，node 直接跑。
+ import { readFileSync } from "node:fs";
+-import { scoreVuln, triageBatch, compareBatches, importSarif, exportSarif, importCsv, exportJiraCsv, routeOwners, planFixSprint, exportReport, exceptionRegister, trendReport, triageQuality, slaForecast, componentRisk, exposureSummary, notificationPayloads, jiraUpdateDiff, duplicateMergePlan, redactionCheck, siblingPatterns } from "./lib/triage.js";
++import { scoreVuln, triageBatch, compareBatches, importSarif, exportSarif, importCsv, exportJiraCsv, routeOwners, planFixSprint, exportReport, exceptionRegister, trendReport, triageQuality, slaForecast, componentRisk, exposureSummary, notificationPayloads, jiraUpdateDiff, duplicateMergePlan, redactionCheck, siblingPatterns, jiraBulkPreview } from "./lib/triage.js";
+ 
+ const HELP = `vulntriage — score and rank Android vuln reports, locally
+ 
+@@ -13,6 +13,7 @@ usage:
+              [--sla-forecast --as-of YYYY-MM-DD [--horizon-days N]] [--component-risk [--top N]] [--exposure]
+              [--notify [--owners owners.json] [--channel slack|generic] [--min-severity High] [--max-per-owner 5]]
+              [--jira-diff existing.json [--owners owners.json]] [--merge-plan] [--redaction-check] [--siblings [--min-group N]]
++             [--bulk-preview [--existing existing.json] [--project-key SEC] [--min-quality N]]
+   vulntriage batch --example [--as-of YYYY-MM-DD] [--format json|md|csv|sarif]
+   vulntriage batch <after.json> --compare <before.json> [--format json|md|csv]
+              [--as-of-before YYYY-MM-DD] [--as-of-after YYYY-MM-DD] [--threshold 0.4]
+@@ -83,6 +84,10 @@ scan only, clean scan is not proof.
+ report, fields filled from cluster mates, conflicts listed,
+ merged report rescored, close-as-duplicate drafts. plan
+ only, nothing is closed.
++--bulk-preview dry-runs bulk-filing the batch into Jira:
++would-create tickets vs held with reasons (duplicate,
++secret-looking text, exact already-in-Jira match via
++--existing, quality below --min-quality). creates nothing.
+ --jira-diff existing.json diffs the batch against a
+ snapshot of existing Jira issues ([{jiraKey,title,priority,
+ labels,status,assignee}]): create / update / unchanged /
+@@ -505,6 +510,24 @@ function siblingMd(r) {
+   return lines.join("\n") + "\n";
+ }
+ 
++function bulkPreviewMd(r) {
++  const s = r.summary;
++  const lines = [`# jira bulk preview: would create ${s.wouldCreate}, ` +
++    `held ${s.held} of ${s.reports} report(s)` +
++    (r.projectKey ? ` in ${r.projectKey}` : " (no project key)") +
++    (r.asOf ? `, as of ${r.asOf}` : ""), "", "## would create", ""];
++  for (const w of r.wouldCreate)
++    lines.push(`- #${w.index} ${w.severity} ${w.score} ${mdCell(w.summary)}` +
++      ` [${w.priority}]` + (w.clusterSize > 1 ? ` (cluster of ${w.clusterSize})` : ""));
++  if (!r.wouldCreate.length) lines.push("- nothing");
++  lines.push("", "## held", "");
++  for (const h of r.held)
++    lines.push(`- #${h.index} ${mdCell(h.title)}: ${h.reasons.map(mdCell).join("; ")}`);
++  if (!r.held.length) lines.push("- nothing");
++  if (r.warnings.length) lines.push("", ...r.warnings.map(w => `- warning: ${mdCell(w)}`));
++  return lines.join("\n") + "\n";
++}
++
+ const [cmd, ...rest] = process.argv.slice(2);
+ if (!cmd || cmd === "--help" || cmd === "-h" || cmd === "help") {
+   process.stdout.write(HELP);
+@@ -524,6 +547,7 @@ let jiraDiffFile = null;
+ let mergePlanFlag = false;
+ let redactionFlag = false;
+ let siblingsFlag = false, minGroup;
++let bulkFlag = false, existingFile = null, minQuality;
+ for (let i = 0; i < rest.length; i++) {
+   const a = rest[i];
+   if (a === "--as-of") asOf = rest[++i] ?? fail("--as-of needs a date", 2);
+@@ -555,6 +579,9 @@ for (let i = 0; i < rest.length; i++) {
+   else if (a === "--redaction-check") redactionFlag = true;
+   else if (a === "--siblings") siblingsFlag = true;
+   else if (a === "--min-group") minGroup = rest[++i] ?? fail("--min-group needs a number", 2);
++  else if (a === "--bulk-preview") bulkFlag = true;
++  else if (a === "--existing") existingFile = rest[++i] ?? fail("--existing needs an existing.json file", 2);
++  else if (a === "--min-quality") minQuality = rest[++i] ?? fail("--min-quality needs a number 0-100", 2);
+   else if (a.startsWith("--")) fail(`unknown option: ${a}`, 2);
+   else if (!file) file = a;
+   else fail(`unexpected argument: ${a}`, 2);
+@@ -572,32 +599,38 @@ if (cmd === "trend" && asOf)
+   fail("trend snapshots carry their own asOf each, drop --as-of", 2);
+ if (compareFile && cmd !== "batch") fail("--compare only works with batch", 2);
+ if (includeSuppressed && cmd !== "batch") fail("--include-suppressed only works with batch (SARIF input)", 2);
+-if ((format === "sarif" || format === "jira-csv" || format === "report" || ownersFile || capacity !== undefined || exceptionsFile || quality || slaForecastFlag || componentRiskFlag || exposureFlag || notifyFlag || jiraDiffFile || mergePlanFlag || redactionFlag || siblingsFlag) && compareFile)
++if ((format === "sarif" || format === "jira-csv" || format === "report" || ownersFile || capacity !== undefined || exceptionsFile || quality || slaForecastFlag || componentRiskFlag || exposureFlag || notifyFlag || jiraDiffFile || mergePlanFlag || redactionFlag || siblingsFlag || bulkFlag) && compareFile)
+   fail(`--format ${format} exports one batch, --compare diffs two: drop one`, 2);
+ if (keepDuplicates && format !== "sarif" && format !== "jira-csv")
+   fail("--keep-duplicates only applies to --format sarif/jira-csv", 2);
+ if (includeClosed && cmd !== "batch")
+   fail("--include-closed only works with batch (CSV input)", 2);
+-if (projectKey && format !== "jira-csv")
+-  fail("--project-key only applies to --format jira-csv", 2);
+-if ((ownersFile || capacity !== undefined || exceptionsFile || quality || slaForecastFlag || componentRiskFlag || exposureFlag || notifyFlag || jiraDiffFile || mergePlanFlag || redactionFlag || siblingsFlag) && cmd !== "batch")
++if (projectKey && format !== "jira-csv" && !bulkFlag)
++  fail("--project-key only applies to --format jira-csv / --bulk-preview", 2);
++if ((ownersFile || capacity !== undefined || exceptionsFile || quality || slaForecastFlag || componentRiskFlag || exposureFlag || notifyFlag || jiraDiffFile || mergePlanFlag || redactionFlag || siblingsFlag || bulkFlag) && cmd !== "batch")
+   fail("--owners/--capacity/--exceptions/--quality/--sla-forecast/--component-risk/--exposure/--notify/--jira-diff/--merge-plan/--redaction-check/--siblings only work with batch", 2);
+ {
+   const modes = [capacity !== undefined, exceptionsFile, quality,
+     slaForecastFlag, componentRiskFlag, exposureFlag, notifyFlag,
+-    jiraDiffFile, mergePlanFlag, redactionFlag, siblingsFlag].filter(Boolean).length;
++    jiraDiffFile, mergePlanFlag, redactionFlag, siblingsFlag, bulkFlag].filter(Boolean).length;
+   if (modes > 1 || (ownersFile && modes === 0 ? false :
+       ownersFile && !notifyFlag && !jiraDiffFile && modes > 0))
+     fail("--owners assigns (or groups --notify / --jira-diff), --capacity plans, --exceptions checks the register, --quality grades reports, --sla-forecast forecasts breaches, --component-risk ranks components, --exposure counts reachability, --notify builds payloads, --jira-diff diffs Jira, --merge-plan plans merges, --redaction-check scans for secrets, --siblings groups patterns: one at a time, --owners with --notify/--jira-diff excepted", 2);
+ }
+ if ((channel !== undefined || minSeverity !== undefined || maxPerOwner !== undefined) && !notifyFlag)
+   fail("--channel/--min-severity/--max-per-owner only apply to --notify", 2);
+-if ((quality || slaForecastFlag || componentRiskFlag || exposureFlag || notifyFlag || jiraDiffFile || mergePlanFlag || redactionFlag || siblingsFlag) && format === "report")
++if ((quality || slaForecastFlag || componentRiskFlag || exposureFlag || notifyFlag || jiraDiffFile || mergePlanFlag || redactionFlag || siblingsFlag || bulkFlag) && format === "report")
+   fail("--quality/--sla-forecast/--component-risk/--exposure/--notify/--jira-diff/--merge-plan/--redaction-check/--siblings grade/forecast/rank/count/notify/diff/merge/scan/group, --format report writes the weekly: drop one", 2);
+-if ((ownersFile || capacity !== undefined || exceptionsFile || quality || slaForecastFlag || componentRiskFlag || exposureFlag || notifyFlag || jiraDiffFile || mergePlanFlag || redactionFlag || siblingsFlag) && !["json", "md"].includes(format))
++if ((ownersFile || capacity !== undefined || exceptionsFile || quality || slaForecastFlag || componentRiskFlag || exposureFlag || notifyFlag || jiraDiffFile || mergePlanFlag || redactionFlag || siblingsFlag || bulkFlag) && !["json", "md"].includes(format))
+   fail("--owners/--capacity/--exceptions/--quality/--sla-forecast/--component-risk/--exposure/--notify/--jira-diff/--merge-plan/--redaction-check/--siblings output json or md", 2);
+ if (slaForecastFlag && !asOf)
+   fail("--sla-forecast needs --as-of YYYY-MM-DD (forecast from a date you pass, not the clock)", 2);
++if (existingFile && !bulkFlag)
++  fail("--existing only applies to --bulk-preview (diffing is --jira-diff)", 2);
++if (minQuality !== undefined && !bulkFlag)
++  fail("--min-quality only applies to --bulk-preview", 2);
++if (minQuality !== undefined && !(Number(minQuality) >= 0 && Number(minQuality) <= 100))
++  fail(`invalid --min-quality: ${minQuality} (0-100)`, 2);
+ if (minGroup !== undefined && !siblingsFlag)
+   fail("--min-group only applies to --siblings", 2);
+ if (minGroup !== undefined && !(Number(minGroup) >= 2))
+@@ -744,7 +777,7 @@ try {
+       fail("--include-suppressed only applies to SARIF input", 2);
+     if (includeClosed && !afterSide.csv)
+       fail("--include-closed only applies to CSV input", 2);
+-    if (format === "report" || ownersFile || capacity !== undefined || exceptionsFile || quality || slaForecastFlag || componentRiskFlag || exposureFlag || notifyFlag || jiraDiffFile || mergePlanFlag || redactionFlag || siblingsFlag) {
++    if (format === "report" || ownersFile || capacity !== undefined || exceptionsFile || quality || slaForecastFlag || componentRiskFlag || exposureFlag || notifyFlag || jiraDiffFile || mergePlanFlag || redactionFlag || siblingsFlag || bulkFlag) {
+       let owners, exceptions, existing;
+       if (ownersFile) {
+         try { owners = JSON.parse(readFileSync(ownersFile, "utf8")); }
+@@ -758,16 +791,21 @@ try {
+         if (!Array.isArray(exceptions))
+           fail(`exceptions file ${exceptionsFile} must be a JSON array or {"exceptions": [...]}`);
+       }
+-      if (jiraDiffFile) {
++      if (jiraDiffFile || existingFile) {
+         try {
+-          const parsed = JSON.parse(readFileSync(jiraDiffFile, "utf8"));
++          const parsed = JSON.parse(readFileSync(jiraDiffFile || existingFile, "utf8"));
+           existing = Array.isArray(parsed) ? parsed : parsed?.existing;
+-        } catch (e) { fail(`cannot read existing file ${jiraDiffFile}: ${e.message}`); }
++        } catch (e) { fail(`cannot read existing file ${jiraDiffFile || existingFile}: ${e.message}`); }
+         if (!Array.isArray(existing))
+-          fail(`existing file ${jiraDiffFile} must be a JSON array or {"existing": [...]}`);
++          fail(`existing file ${jiraDiffFile || existingFile} must be a JSON array or {"existing": [...]}`);
+       }
+       const out = format === "report"
+         ? exportReport({ reports, ...(asOf ? { asOf } : {}) })
++        : bulkFlag
++          ? jiraBulkPreview({ reports, ...(existing ? { existing } : {}),
++              ...(projectKey ? { projectKey } : {}),
++              ...(minQuality !== undefined ? { minQuality: Number(minQuality) } : {}),
++              ...(asOf ? { asOf } : {}) })
+         : siblingsFlag
+           ? siblingPatterns({ reports, ...(asOf ? { asOf } : {}),
+               ...(minGroup !== undefined ? { minGroupSize: Number(minGroup) } : {}) })
+@@ -820,6 +858,8 @@ try {
+         if (g.top) g.top.index = remap(g.top.index);
+       }
+       for (const x of out.results || []) x.index = remap(x.index);
++      for (const x of [...(out.wouldCreate || []), ...(out.held || [])])
++        x.index = remap(x.index);
+       for (const x of out.payloads || []) x.indices = x.indices.map(remap);
+       for (const p of out.patterns || [])
+         for (const m of p.members) {
+@@ -838,7 +878,8 @@ try {
+         for (const m of e.matches) m.index = remap(m.index);
+       for (const r of out.reminders || []) r.matches = r.matches.map(remap);
+       process.stdout.write(format === "report" ? out.markdown
+-        : format === "md" ? (siblingsFlag ? siblingMd(out)
++        : format === "md" ? (bulkFlag ? bulkPreviewMd(out)
++          : siblingsFlag ? siblingMd(out)
+           : redactionFlag ? redactionMd(out)
+           : mergePlanFlag ? mergePlanMd(out)
+           : jiraDiffFile ? jiraDiffMd(out)
+diff --git a/src/handlers.js b/src/handlers.js
+index 7263e64..83a9b7d 100644
+--- a/src/handlers.js
++++ b/src/handlers.js
+@@ -1,7 +1,7 @@
+ // Forge handler 的纯逻辑层，不 import @forge/api。
+ // index.js 只负责把真正的 Jira 调用塞进来，这样 test 里能直接
+ // mock 掉建单那一步，不用装 Forge 运行时也能测 handler。
+-import { scoreVuln, classifyComponent, suggestRemediation, generateJiraIssue, triageBatch, exportCvss, findDuplicates, mapCwe, compareBatches, importSarif, exportSarif, importCsv, exportJiraCsv, routeOwners, planFixSprint, exportReport, exceptionRegister, trendReport, triageQuality, slaForecast, componentRisk, exposureSummary, notificationPayloads, jiraUpdateDiff, duplicateMergePlan, redactionCheck, siblingPatterns } from "./lib/triage.js";
++import { scoreVuln, classifyComponent, suggestRemediation, generateJiraIssue, triageBatch, exportCvss, findDuplicates, mapCwe, compareBatches, importSarif, exportSarif, importCsv, exportJiraCsv, routeOwners, planFixSprint, exportReport, exceptionRegister, trendReport, triageQuality, slaForecast, componentRisk, exposureSummary, notificationPayloads, jiraUpdateDiff, duplicateMergePlan, redactionCheck, siblingPatterns, jiraBulkPreview } from "./lib/triage.js";
+ 
+ // 所有 action 统一兜底：以前只有 export-cvss 有 catch，其余抛错
+ // 原样砸到 agent 脸上，错误信息还没法看。现在统一 { error }。
+@@ -199,6 +199,14 @@ export const siblingPatternsAction = guard(async (payload) => {
+   parseJsonField(p, "reports", "array");
+   return siblingPatterns(p);
+ });
++export const jiraBulkPreviewAction = guard(async (payload) => {
++  const p = asPayload(payload);
++  if (p.reports === undefined || p.reports === null)
++    throw new Error("missing required field: reports");
++  parseJsonField(p, "reports", "array");
++  parseJsonField(p, "existing", "array");
++  return jiraBulkPreview(p);
++});
+ export const mapCweAction = guard(async (payload) => {
+   const p = asPayload(payload); need(p, "title"); return mapCwe(p);
+ });
+diff --git a/src/index.js b/src/index.js
+index fd1bed0..8df4630 100644
+--- a/src/index.js
++++ b/src/index.js
+@@ -29,6 +29,7 @@ export const jiraUpdateDiffAction = handlers.jiraUpdateDiffAction;
+ export const duplicateMergePlanAction = handlers.duplicateMergePlanAction;
+ export const redactionCheckAction = handlers.redactionCheckAction;
+ export const siblingPatternsAction = handlers.siblingPatternsAction;
++export const jiraBulkPreviewAction = handlers.jiraBulkPreviewAction;
+ 
+ export async function generateJiraIssueAction(payload) {
+   return handlers.generateJiraIssueAction(payload, (body) =>
+diff --git a/src/lib/triage.js b/src/lib/triage.js
+index 158962f..5783fdd 100644
+--- a/src/lib/triage.js
++++ b/src/lib/triage.js
+@@ -10,7 +10,7 @@ const EXPLOITABILITY = { theoretical: 0.3, poc: 0.6, functional: 0.85, weaponize
+ export const MAX_BATCH = 100;
+ // SARIF driver / MCP serverInfo 报的版本，跟 package.json 一起 bump，
+ // test 里盯着两边对齐，别只改一边。
+-export const VERSION = "3.24.0";
++export const VERSION = "3.25.0";
+ const MAX_OUT = 50; // pairs/matches 最多回 50 条，100 条全同就是 4950 对，全塞回去 agent 上下文先爆了
+ const MAX_TITLE = 255;      // Jira summary 上限就是 255
+ const MAX_SUMMARY = 5000;   // description 里 summary 段的截断
+@@ -3881,3 +3881,115 @@ export function siblingPatterns(rawInput = {}) {
+       "shape, not the same bug. audit hints are a starting point, " +
+       "not proof the siblings are vulnerable" };
+ }
++
++// ---- 3.25: 批量建单先干跑 ----
++// export-jira-csv 是把文件交出去就不管了。真往 Jira 批量建单
++// 之前，人想先看一眼：到底会建几张、哪几张会被拦、为什么。
++// 这个就是那张预览表：重复簇只建代表，标题/摘要里带活密钥的
++// 拦下（建进 Jira 等于把密钥抄进工单系统），已经在 Jira 里的
++// （exact id/title，不模糊）拦下，质量分低于调用方给的线拦下。
++// 只预览，建单还是 generate-jira-issue create=true 或导入 CSV，
++// 人点头才发生。
++export function jiraBulkPreview(rawInput = {}) {
++  const input = asObject(rawInput);
++  if (input.reports === undefined || input.reports === null)
++    throw new Error("jira-bulk-preview: missing required field: reports");
++  const minQuality = hasField(input, "minQuality")
++    ? parseCount(input.minQuality, "minQuality") : 0;
++  if (minQuality > 100)
++    throw new Error(`invalid minQuality: ${echo(input.minQuality)} (expected 0-100)`);
++  let projectKey = null;
++  if (hasField(input, "projectKey")) {
++    projectKey = String(input.projectKey).trim().toUpperCase();
++    if (!/^[A-Z][A-Z0-9_]{1,9}$/.test(projectKey))
++      throw new Error(`invalid projectKey: ${echo(input.projectKey)}`);
++  }
++  const existing = input.existing === undefined || input.existing === null
++    ? [] : input.existing;
++  if (!Array.isArray(existing))
++    throw new Error("existing must be an array");
++  if (existing.length > MAX_BATCH)
++    throw new Error(`existing too large: ${existing.length} (max ${MAX_BATCH})`);
++  const existingIds = new Set(), existingTitles = new Set();
++  for (const e of existing) {
++    if (!e || typeof e !== "object" || Array.isArray(e)) continue;
++    for (const id of reportIds(e)) existingIds.add(id);
++    if (typeof e.title === "string" && e.title.trim())
++      existingTitles.add(e.title.trim().toLowerCase());
++    if (typeof e.summary === "string" && e.summary.trim())
++      existingTitles.add(e.summary.trim().toLowerCase());
++  }
++  const { items } = cleanReports(input.reports);
++  const rawByIndex = new Map(items.map(x => [x.index, x.report]));
++  const batch = triageBatch(input);
++  const quality = new Map(triageQuality({ reports: input.reports })
++    .results.map(r => [r.index, r]));
++  const redaction = new Map(redactionCheck({ reports: input.reports })
++    .results.map(r => [r.index, r]));
++  const repOf = new Map(), clusterSize = new Map();
++  for (const c of batch.clusters)
++    for (const m of c.members) {
++      repOf.set(m, c.representative);
++      clusterSize.set(c.representative, c.size);
++    }
++  const wouldCreate = [], held = [];
++  for (const e of batch.errors)
++    held.push({ index: e.index, title: e.title,
++      reasons: [`scoring failed: ${e.error}`] });
++  for (const q of batch.queue) {
++    const raw = rawByIndex.get(q.index) || {};
++    const reasons = [], warnings = [];
++    const rep = repOf.get(q.index);
++    if (rep !== undefined && rep !== q.index)
++      reasons.push(`duplicate of report #${rep}, only the cluster representative gets a ticket`);
++    const red = redaction.get(q.index);
++    if (red?.verdict === "do-not-share")
++      reasons.push("title/summary looks like it contains a live secret (redaction-check: do-not-share); redact and rotate before filing");
++    else if (red?.verdict === "review")
++      warnings.push("redaction-check says review: possible PII/secret pattern, read it before filing");
++    const ids = [...reportIds(raw)];
++    const hitId = ids.find(id => existingIds.has(id));
++    if (hitId) reasons.push(`already in Jira (exact id match: ${hitId})`);
++    else if (typeof raw.title === "string" &&
++        existingTitles.has(raw.title.trim().toLowerCase()))
++      reasons.push("already in Jira (exact title match)");
++    const qual = quality.get(q.index);
++    if (qual && minQuality > 0 && qual.qualityScore < minQuality)
++      reasons.push(`report quality ${qual.qualityScore} below minQuality ${minQuality}; bounce back for: ${qual.issues.map(i => i.field).join(", ") || "more detail"}`);
++    else if (qual && qual.qualityScore < 70)
++      warnings.push(`thin report (quality ${qual.qualityScore}/100), ticket will bounce around`);
++    const title = red?.verdict === "do-not-share" ? red.title : q.title;
++    if (reasons.length) {
++      held.push({ index: q.index, title, score: q.score,
++        severity: q.severity, reasons });
++      continue;
++    }
++    const draft = generateJiraIssue(
++      hasField(input, "asOf") && !hasField(raw, "asOf")
++        ? { ...raw, asOf: input.asOf } : raw);
++    wouldCreate.push({ index: q.index, summary: draft.summary,
++      priority: draft.priority, labels: draft.labels,
++      issuetype: draft.issuetype, score: q.score, severity: q.severity,
++      slaDays: q.slaDays, clusterSize: clusterSize.get(q.index) || 1,
++      ...(warnings.length ? { warnings } : {}) });
++  }
++  held.sort((a, b) => a.index - b.index);
++  const warnings = [];
++  if (!projectKey)
++    warnings.push("no projectKey given; preview only, a real bulk create still needs a target project");
++  if (held.some(h => h.reasons.some(r => r.includes("live secret"))))
++    warnings.push("held reports with secrets: rotating the credential matters more than filing the ticket");
++  return { ...(projectKey ? { projectKey } : {}),
++    ...(hasField(input, "asOf")
++      ? { asOf: parseIsoDate(input.asOf, "asOf").day } : {}),
++    minQuality,
++    summary: { reports: batch.count + batch.failed,
++      uniqueReports: batch.uniqueCount, wouldCreate: wouldCreate.length,
++      held: held.length, failed: batch.failed, dropped: batch.dropped },
++    wouldCreate, held, warnings,
++    note: "dry run only, creates nothing. duplicates collapse to the " +
++      "cluster representative, secret-looking reports and exact " +
++      "already-in-Jira matches are held with reasons. filing stays " +
++      "your explicit step (generate-jira-issue create=true, or the " +
++      "jira CSV import)" };
++}
+diff --git a/src/mcp-local.js b/src/mcp-local.js
+index efea1de..a04e084 100644
+--- a/src/mcp-local.js
++++ b/src/mcp-local.js
+@@ -1,7 +1,7 @@
+ #!/usr/bin/env node
+ // 本地 stdio 版 MCP，没有 Atlassian 站点也能试。
+-// 工具列表跟 manifest 里那 27 个保持一致，加工具记得两边都加。
+-import { scoreVuln, classifyComponent, suggestRemediation, generateJiraIssue, triageBatch, exportCvss, findDuplicates, mapCwe, compareBatches, importSarif, exportSarif, importCsv, exportJiraCsv, routeOwners, planFixSprint, exportReport, exceptionRegister, trendReport, triageQuality, slaForecast, componentRisk, exposureSummary, notificationPayloads, jiraUpdateDiff, duplicateMergePlan, redactionCheck, siblingPatterns, VERSION } from "./lib/triage.js";
++// 工具列表跟 manifest 里那 28 个保持一致，加工具记得两边都加。
++import { scoreVuln, classifyComponent, suggestRemediation, generateJiraIssue, triageBatch, exportCvss, findDuplicates, mapCwe, compareBatches, importSarif, exportSarif, importCsv, exportJiraCsv, routeOwners, planFixSprint, exportReport, exceptionRegister, trendReport, triageQuality, slaForecast, componentRisk, exposureSummary, notificationPayloads, jiraUpdateDiff, duplicateMergePlan, redactionCheck, siblingPatterns, jiraBulkPreview, VERSION } from "./lib/triage.js";
+ 
+ // inputSchema 以前是空 object，客户端根本不知道该传什么。
+ // 字段跟 manifest 的 inputs 对齐，枚举写进 schema 让客户端先拦一层。
+@@ -37,7 +37,7 @@ const reportProps = {
+ const schema = (properties, required = []) =>
+   ({ type: "object", properties, ...(required.length ? { required } : {}) });
+ const reportSchema = schema(reportProps);
+-// annotations 给客户端看的：26 个纯计算，不读不写外面。
++// annotations 给客户端看的：27 个纯计算，不读不写外面。
+ // generate_jira_issue 例外，Forge 版 create=true 真建单，
+ // 本地只是草稿也别标只读，免得客户端放行错了。
+ const READ_ONLY = { readOnlyHint: true, destructiveHint: false,
+@@ -286,6 +286,22 @@ const TOOLS = {
+       asOf: str("ISO date to judge SLA status against"),
+       minGroupSize: { type: "number", minimum: 2, maximum: 10, description: "Default 2" } },
+       ["reports"]) },
++  jira_bulk_preview: { fn: jiraBulkPreview, required: ["reports"],
++    description: "Dry-run preview of bulk-filing a batch into Jira: would-create tickets (summary/priority/labels) vs held with reasons (duplicate, secret-looking text, exact already-in-Jira match, quality below minQuality). Creates nothing",
++    inputSchema: schema({
++      reports: { anyOf: [
++        { type: "array", maxItems: 100, items: { type: "object", properties: reportProps } },
++        { type: "string", description: "JSON array as string (same as Forge action)" }] },
++      existing: { anyOf: [
++        { type: "array", maxItems: 100, items: { type: "object", properties: {
++          jiraKey: str("Jira issue key"), title: str("Issue title"),
++          summary: str("Issue summary") } } },
++        { type: "string", description: "JSON array as string (same as Forge action)" }] },
++      projectKey: str("Target Jira project, e.g. SEC"),
++      minQuality: { type: "number", minimum: 0, maximum: 100,
++        description: "Hold reports below this triage-quality score, default 0" },
++      asOf: str("ISO date to judge SLA status against") },
++      ["reports"]) },
+ };
+ // 字符串形式的 reports/candidates/report 跟 Forge handler 一样兜底解析。
+ // 解析失败就报错，别静默空批（跟 handler 那边一个口径）。
+@@ -299,9 +315,9 @@ function normalizeArgs(name, args) {
+       : a[key] && typeof a[key] === "object" && !Array.isArray(a[key]);
+     if (!ok) throw new Error(`${key} must be a JSON ${kind}`);
+   };
+-  if (["triage_batch", "export_sarif", "export_jira_csv", "route_owners", "plan_fix_sprint", "export_report", "exception_register", "triage_quality", "sla_forecast", "component_risk", "exposure_summary", "notification_payloads", "jira_update_diff", "duplicate_merge_plan", "redaction_check", "sibling_patterns"].includes(name)) parse("reports", "array");
++  if (["triage_batch", "export_sarif", "export_jira_csv", "route_owners", "plan_fix_sprint", "export_report", "exception_register", "triage_quality", "sla_forecast", "component_risk", "exposure_summary", "notification_payloads", "jira_update_diff", "duplicate_merge_plan", "redaction_check", "sibling_patterns", "jira_bulk_preview"].includes(name)) parse("reports", "array");
+   if (name === "route_owners" || name === "notification_payloads" || name === "jira_update_diff") parse("owners", "object");
+-  if (name === "jira_update_diff") parse("existing", "array");
++  if (name === "jira_update_diff" || name === "jira_bulk_preview") parse("existing", "array");
+   if (name === "exception_register") parse("exceptions", "array");
+   if (name === "trend_report") parse("snapshots", "array");
+   if (name === "plan_fix_sprint") parse("effortBySeverity", "object");
+@@ -331,7 +347,11 @@ function handleLine(line) {
+   if (msg.method === "initialize") return reply({ protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "vulntriage-mcp", version: VERSION } });
+   if (msg.method === "ping") return reply({});
+   if (msg.method === "tools/list") return reply({ tools: Object.entries(TOOLS).map(([name, t]) =>
+-    ({ name, description: t.description, inputSchema: t.inputSchema,
++    ({ name, title: name.replaceAll("_", " "), description: t.description,
++      inputSchema: t.inputSchema,
++      // 结果都是 JSON 对象，outputSchema 如实写 object，
++      // 不给每个工具编一份没校验过的细 schema 充数
++      outputSchema: { type: "object", additionalProperties: true },
+       annotations: name === "generate_jira_issue" ? CREATES_ISSUE : READ_ONLY })) });
+   if (msg.method === "tools/call") {
+     // hasOwn 防 "constructor" 这种原型键取到函数
+@@ -342,7 +362,10 @@ function handleLine(line) {
+     if (!args || typeof args !== "object" || Array.isArray(args))
+       return reply({ isError: true, content: [{ type: "text", text: "arguments must be an object" }] });
+     try {
+-      return reply({ content: [{ type: "text", text: JSON.stringify(t.fn(normalizeArgs(name, args)), null, 2) }] });
++      const result = t.fn(normalizeArgs(name, args));
++      return reply({ content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
++        ...(result && typeof result === "object" && !Array.isArray(result)
++          ? { structuredContent: result } : {}) });
+     } catch (e) {
+       return reply({ isError: true, content: [{ type: "text", text: String(e.message || e) }] });
+     }
+diff --git a/test/round12.test.js b/test/round12.test.js
+index 2f8c9c7..6d21182 100644
+--- a/test/round12.test.js
++++ b/test/round12.test.js
+@@ -167,7 +167,7 @@ test("local MCP: new tools listed and callable", () => {
+   assert.equal(res.status, 0, res.stderr);
+   const replies = res.stdout.trim().split("\n").map(l => JSON.parse(l));
+   const names = replies[0].result.tools.map(t => t.name);
+-  assert.equal(names.length, 27);
++  assert.equal(names.length, 28);
+   for (const n of ["route_owners", "plan_fix_sprint", "export_report"])
+     assert.ok(names.includes(n), n);
+   assert.match(replies[1].result.content[0].text, /"selectedCount"/);
+diff --git a/test/round13.test.js b/test/round13.test.js
+index 7b79c13..0d56ab4 100644
+--- a/test/round13.test.js
++++ b/test/round13.test.js
+@@ -161,7 +161,7 @@ test("local MCP: exception_register listed and callable", () => {
+   assert.equal(res.status, 0, res.stderr);
+   const replies = res.stdout.trim().split("\n").map(l => JSON.parse(l));
+   const names = replies[0].result.tools.map(t => t.name);
+-  assert.equal(names.length, 27);
++  assert.equal(names.length, 28);
+   assert.ok(names.includes("exception_register"));
+   assert.match(replies[1].result.content[0].text, /"resurfaced": 1/);
+ });
+diff --git a/test/round14.test.js b/test/round14.test.js
+index b61714e..e31ccd1 100644
+--- a/test/round14.test.js
++++ b/test/round14.test.js
+@@ -153,7 +153,7 @@ test("local MCP: trend_report listed and callable", () => {
+   assert.equal(res.status, 0, res.stderr);
+   const replies = res.stdout.trim().split("\n").map(l => JSON.parse(l));
+   const names = replies[0].result.tools.map(t => t.name);
+-  assert.equal(names.length, 27);
++  assert.equal(names.length, 28);
+   assert.ok(names.includes("trend_report"));
+   assert.match(replies[1].result.content[0].text, /"direction": "mixed"/);
+ });
+diff --git a/test/round15.test.js b/test/round15.test.js
+index 24b24fd..7e33837 100644
+--- a/test/round15.test.js
++++ b/test/round15.test.js
+@@ -129,7 +129,7 @@ test("local MCP: triage_quality listed and callable", () => {
+   assert.equal(res.status, 0, res.stderr);
+   const replies = res.stdout.trim().split("\n").map(l => JSON.parse(l));
+   const names = replies[0].result.tools.map(t => t.name);
+-  assert.equal(names.length, 27);
++  assert.equal(names.length, 28);
+   assert.ok(names.includes("triage_quality"));
+   assert.match(replies[1].result.content[0].text, /"notReady": 1/);
+ });
+diff --git a/test/round16.test.js b/test/round16.test.js
+index d5fb725..a6bb1e8 100644
+--- a/test/round16.test.js
++++ b/test/round16.test.js
+@@ -139,7 +139,7 @@ test("local MCP: sla_forecast listed and callable", () => {
+   assert.equal(res.status, 0, res.stderr);
+   const replies = res.stdout.trim().split("\n").map(l => JSON.parse(l));
+   const names = replies[0].result.tools.map(t => t.name);
+-  assert.equal(names.length, 27);
++  assert.equal(names.length, 28);
+   assert.ok(names.includes("sla_forecast"));
+   assert.match(replies[1].result.content[0].text, /"overdue": 1/);
+ });
+diff --git a/test/round17.test.js b/test/round17.test.js
+index 608de1f..e1ee993 100644
+--- a/test/round17.test.js
++++ b/test/round17.test.js
+@@ -132,7 +132,7 @@ test("local MCP: component_risk listed and callable", () => {
+   assert.equal(res.status, 0, res.stderr);
+   const replies = res.stdout.trim().split("\n").map(l => JSON.parse(l));
+   const names = replies[0].result.tools.map(t => t.name);
+-  assert.equal(names.length, 27);
++  assert.equal(names.length, 28);
+   assert.ok(names.includes("component_risk"));
+   assert.match(replies[1].result.content[0].text, /"maxScore": 96/);
+ });
+diff --git a/test/round18.test.js b/test/round18.test.js
+index 9c9a2b0..9db3f6b 100644
+--- a/test/round18.test.js
++++ b/test/round18.test.js
+@@ -129,7 +129,7 @@ test("local MCP: exposure_summary listed and callable", () => {
+   assert.equal(res.status, 0, res.stderr);
+   const replies = res.stdout.trim().split("\n").map(l => JSON.parse(l));
+   const names = replies[0].result.tools.map(t => t.name);
+-  assert.equal(names.length, 27);
++  assert.equal(names.length, 28);
+   assert.ok(names.includes("exposure_summary"));
+   assert.match(replies[1].result.content[0].text, /"openDoor": 1/);
+ });
+diff --git a/test/round21.test.js b/test/round21.test.js
+index e937b37..edc0bbb 100644
+--- a/test/round21.test.js
++++ b/test/round21.test.js
+@@ -136,6 +136,6 @@ test("cli + local MCP: --jira-diff with owners, conflicts rejected", () => {
+   const res = spawnSync(process.execPath, ["src/mcp-local.js"],
+     { input, encoding: "utf8", timeout: 10000 });
+   const replies = res.stdout.trim().split("\n").map(l => JSON.parse(l));
+-  assert.equal(replies[0].result.tools.length, 27);
++  assert.equal(replies[0].result.tools.length, 28);
+   assert.match(replies[1].result.content[0].text, /"create": 1/);
+ });
+diff --git a/test/round25.test.js b/test/round25.test.js
+index 465fcad..24da33a 100644
+--- a/test/round25.test.js
++++ b/test/round25.test.js
+@@ -1,4 +1,4 @@
+-// annotations + 27 个工具全走一遍本地 MCP。
++// annotations + 28 个工具全走一遍本地 MCP。
+ // 以前核心函数都有测，但有几个工具从没经 tools/call 进来过。
+ import { test } from "node:test";
+ import assert from "node:assert/strict";
+@@ -24,10 +24,10 @@ function mcp(lines) {
+   return res.stdout.trim().split("\n").map(l => JSON.parse(l));
+ }
+ 
+-test("tools/list: 27 tools, annotations on every one", () => {
++test("tools/list: 28 tools, annotations on every one", () => {
+   const [reply] = mcp([{ jsonrpc: "2.0", id: 1, method: "tools/list" }]);
+   const tools = reply.result.tools;
+-  assert.equal(tools.length, 27);
++  assert.equal(tools.length, 28);
+   for (const t of tools) {
+     assert.ok(t.annotations, `${t.name} has no annotations`);
+     assert.equal(t.annotations.destructiveHint, false, t.name);
+@@ -42,7 +42,7 @@ test("tools/list: 27 tools, annotations on every one", () => {
+         openWorldHint: false }, t.name);
+     }
+   }
+-  assert.equal(tools.filter(t => t.annotations.readOnlyHint).length, 26);
++  assert.equal(tools.filter(t => t.annotations.readOnlyHint).length, 27);
+ });
+ 
+ const CALLS = {
+@@ -77,15 +77,16 @@ const CALLS = {
+   duplicate_merge_plan: { reports: BATCH },
+   redaction_check: { reports: BATCH },
+   sibling_patterns: { reports: BATCH },
++  jira_bulk_preview: { reports: BATCH },
+ };
+ 
+-test("tools/call: all 27 answer through local MCP, none error", () => {
++test("tools/call: all 28 answer through local MCP, none error", () => {
+   const names = Object.keys(CALLS);
+-  assert.equal(names.length, 27);
++  assert.equal(names.length, 28);
+   const replies = mcp(names.map((name, i) => ({ jsonrpc: "2.0",
+     id: i + 1, method: "tools/call",
+     params: { name, arguments: CALLS[name] } })));
+-  assert.equal(replies.length, 27);
++  assert.equal(replies.length, 28);
+   replies.forEach((reply, i) => {
+     assert.ok(!reply.result.isError,
+       `${names[i]}: ${reply.result.content?.[0]?.text}`);
+diff --git a/test/round27.test.js b/test/round27.test.js
+new file mode 100644
+index 0000000..3436df2
+--- /dev/null
++++ b/test/round27.test.js
+@@ -0,0 +1,103 @@
++// 3.25: jira-bulk-preview 干跑 + MCP structuredContent/outputSchema。
++import { test } from "node:test";
++import assert from "node:assert/strict";
++import { spawnSync } from "node:child_process";
++import { jiraBulkPreview } from "../src/lib/triage.js";
++import { jiraBulkPreviewAction } from "../src/handlers.js";
++
++const GOOD = { title: "exported ContactsProvider leaks contacts",
++  summary: "any app can read the contacts db. repro: adb shell " +
++    "content query, poc attached, observed a full dump of names",
++  component: "com.x.ContactsProvider", impact: "high",
++  exploitability: "functional", exported: true, permissionGuard: false,
++  reportedAt: "2026-12-20" };
++const DUP = { title: "unguarded exported provider leaks contacts db",
++  summary: "contacts provider exported with no permission, any app " +
++    "reads contacts", component: "com.x.ContactsProvider",
++  impact: "high", exploitability: "functional", exported: true,
++  permissionGuard: false };
++const SECRET = { title: "logcat token leak",
++  summary: "bearer abcdefghijklmnopqrstuvwxyz0123456789 in logcat",
++  component: "com.x.Logger", impact: "medium", exploitability: "poc" };
++const THIN = { title: "bug", summary: "", component: "" };
++
++test("bulk preview: dup + secret + already-in-jira held, good one creates", () => {
++  const r = jiraBulkPreview({ reports: [GOOD, DUP, SECRET, THIN],
++    projectKey: "sec", existing: [{ jiraKey: "SEC-1", title: "bug" }],
++    asOf: "2026-12-26" });
++  assert.equal(r.projectKey, "SEC");
++  assert.deepEqual(r.summary, { reports: 4, uniqueReports: 3,
++    wouldCreate: 1, held: 3, failed: 0, dropped: 0 });
++  assert.equal(r.wouldCreate[0].index, 0);
++  assert.equal(r.wouldCreate[0].clusterSize, 2);
++  assert.match(r.wouldCreate[0].summary, /^\[High\]/);
++  const held = Object.fromEntries(r.held.map(h => [h.index, h.reasons.join(" ")]));
++  assert.match(held[1], /duplicate of report #0/);
++  assert.match(held[2], /live secret/);
++  assert.match(held[3], /already in Jira \(exact title/);
++  // 密钥本体不能出现在预览里
++  assert.ok(!JSON.stringify(r).includes("abcdefghijklmnopqrstuvwxyz0123456789"));
++});
++
++test("bulk preview: minQuality holds thin reports, default holds none", () => {
++  const held = jiraBulkPreview({ reports: [THIN], minQuality: 50 });
++  assert.equal(held.summary.wouldCreate, 0);
++  assert.match(held.held[0].reasons.join(" "), /quality \d+ below minQuality 50/);
++  const free = jiraBulkPreview({ reports: [THIN] });
++  assert.equal(free.summary.wouldCreate, 1);
++  assert.match(free.wouldCreate[0].warnings.join(" "), /thin report/);
++  assert.match(free.warnings.join(" "), /no projectKey/);
++});
++
++test("bulk preview: bad inputs throw, handler guards", async () => {
++  assert.throws(() => jiraBulkPreview({}), /missing required field: reports/);
++  assert.throws(() => jiraBulkPreview({ reports: [], projectKey: "1bad!" }),
++    /invalid projectKey/);
++  assert.throws(() => jiraBulkPreview({ reports: [], minQuality: 101 }),
++    /invalid minQuality/);
++  assert.throws(() => jiraBulkPreview({ reports: [], existing: {} }),
++    /existing must be an array/);
++  const ok = await jiraBulkPreviewAction(
++    { reports: JSON.stringify([GOOD]), existing: "[]" });
++  assert.equal(ok.summary.wouldCreate, 1);
++  const bad = await jiraBulkPreviewAction({ reports: "{nope" });
++  assert.match(bad.error, /invalid JSON in reports/);
++});
++
++function mcp(lines) {
++  const input = lines.map(x => JSON.stringify(x)).join("\n") + "\n";
++  const res = spawnSync(process.execPath, ["src/mcp-local.js"],
++    { input, encoding: "utf8", timeout: 15000 });
++  assert.equal(res.status, 0, res.stderr);
++  return res.stdout.trim().split("\n").map(l => JSON.parse(l));
++}
++
++test("mcp: 28 tools, outputSchema + title, structuredContent mirrors text", () => {
++  const [list, call] = mcp([
++    { jsonrpc: "2.0", id: 1, method: "tools/list" },
++    { jsonrpc: "2.0", id: 2, method: "tools/call",
++      params: { name: "jira_bulk_preview",
++        arguments: { reports: [GOOD, DUP], projectKey: "SEC" } } }]);
++  const tools = list.result.tools;
++  assert.equal(tools.length, 28);
++  for (const t of tools) {
++    assert.equal(t.outputSchema.type, "object", t.name);
++    assert.ok(t.title, t.name);
++  }
++  const bulk = tools.find(t => t.name === "jira_bulk_preview");
++  assert.equal(bulk.annotations.readOnlyHint, true);
++  assert.ok(!call.result.isError);
++  assert.equal(call.result.structuredContent.summary.wouldCreate, 1);
++  assert.deepEqual(call.result.structuredContent,
++    JSON.parse(call.result.content[0].text));
++});
++
++test("cli: --bulk-preview md on the example inbox", () => {
++  const res = spawnSync(process.execPath,
++    ["src/cli.js", "batch", "--example", "--bulk-preview",
++     "--project-key", "SEC", "--format", "md"],
++    { encoding: "utf8", timeout: 15000 });
++  assert.equal(res.status, 0, res.stderr);
++  assert.match(res.stdout, /# jira bulk preview: would create \d+, held \d+ of 5/);
++  assert.match(res.stdout, /## would create/);
++});
+diff --git a/test/triage.test.js b/test/triage.test.js
+index 2f30976..36202bb 100644
+--- a/test/triage.test.js
++++ b/test/triage.test.js
+@@ -181,7 +181,7 @@ test("remediation exists for every class", () => {
+     assert.ok(r.cvss.baseScore > 0, component);
+   }
+ });
+-test("local MCP server lists 27 tools and answers calls", () => {
++test("local MCP server lists 28 tools and answers calls", () => {
+   const input = [
+     { jsonrpc: "2.0", id: 1, method: "initialize" },
+     { jsonrpc: "2.0", id: 2, method: "tools/list" },
+@@ -193,7 +193,7 @@ test("local MCP server lists 27 tools and answers calls", () => {
+   const res = spawnSync(process.execPath, ["src/mcp-local.js"], { input, encoding: "utf8", timeout: 10000 });
+   assert.equal(res.status, 0, res.stderr);
+   const replies = res.stdout.trim().split("\n").map(l => JSON.parse(l));
+-  assert.equal(replies[1].result.tools.length, 27);
++  assert.equal(replies[1].result.tools.length, 28);
+   assert.ok(replies[2].result.content[0].text.includes("9.8"));
+   assert.equal(replies[3].result.isError, true);
+ });
+-- 
+2.43.0
+
