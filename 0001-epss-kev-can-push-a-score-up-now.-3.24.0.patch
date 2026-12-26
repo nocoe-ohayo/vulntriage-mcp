@@ -1,0 +1,667 @@
+From 58e2103ff7e27e4a8cb564dd23999d9a17f11c3f Mon Sep 17 00:00:00 2001
+From: nocoe-ohayo <lzi887659@gmail.com>
+Date: Sat, 26 Dec 2026 03:17:43 +0000
+Subject: [PATCH] epss/kev can push a score up now. 3.24.0
+
+---
+ CHANGELOG.md             |  22 ++++++
+ README.md                |  33 +++++++-
+ README.zh-CN.md          |  32 +++++++-
+ examples/threat-intel.js |  17 ++++
+ package-lock.json        |   4 +-
+ package.json             |   2 +-
+ src/lib/threat-intel.js  | 110 ++++++++++++++++++++++++++
+ src/lib/triage.js        |  80 ++++++++++++++++++-
+ src/mcp-local.js         |  10 +++
+ test/round26.test.js     | 164 +++++++++++++++++++++++++++++++++++++++
+ 10 files changed, 463 insertions(+), 11 deletions(-)
+ create mode 100644 examples/threat-intel.js
+ create mode 100644 src/lib/threat-intel.js
+ create mode 100644 test/round26.test.js
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 6a1d0e1..d994856 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,5 +1,27 @@
+ # changelog
+ 
++## 3.24.0
++
++- EPSS/KEV threat intel, optional report fields:
++  `cveId`, `epssScore`, `epssPercentile`, `inKev`,
++  `kevDueDate`, `knownRansomwareUse`. none given =
++  output identical to before. EPSS tiered boost,
++  max +10. KEV listed floors score at 65 and caps
++  SLA at 14 days; known ransomware use +10, floor
++  75, SLA 7 days; earlier CISA due date wins.
++  dirty values ignored/clamped with a warning,
++  never a crash
++- `src/lib/threat-intel.js`: fetch + merge helper
++  for the real FIRST EPSS API and CISA KEV catalog
++  JSON, no key needed. a source being down leaves
++  reports unchanged with a note, no invented
++  numbers. parsing is pure, tested offline on
++  fixtures. `node examples/threat-intel.js
++  CVE-2021-44228` runs the whole path live
++- local MCP report schema carries the new optional
++  fields. still 27 tools, manifest/Forge untouched
++- 271 tests
++
+ ## 3.23.0
+ 
+ - local MCP `tools/list` now carries annotations.
+diff --git a/README.md b/README.md
+index b16061f..daaf16c 100644
+--- a/README.md
++++ b/README.md
+@@ -126,6 +126,35 @@ tests check known vectors. 3.1 `AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H` = 9.8. 4.0
+ 
+ want 4.0? pass `cvssVersion: "4.0"` to `export-cvss`. or just give `CVSS:4.0/…` vector. it figures out.
+ 
++## EPSS / KEV part
++
++optional. report can carry `cveId`, `epssScore`, `epssPercentile`,
++`inKev`, `kevDueDate`, `knownRansomwareUse`. none given, score
++same as before, byte for byte.
++
++EPSS is FIRST probability of exploitation in next 30 days.
++tiered boost, max +10. probability is not severity, so it
++does not get to run the whole score.
++
++KEV is CISA known-exploited list. listed = already exploited
++in the wild, so score floors at 65 (High), SLA caps at
++14 days. known ransomware use: +10, floor 75, SLA 7 days.
++CISA due date earlier than our SLA date? CISA date wins.
++
++dirty values (epss "banana", inKev "maybe") get ignored with
++a warning, not a crash. out of range gets clamped, said so.
++
++fetch helper in `src/lib/threat-intel.js`. real APIs, no key:
++FIRST EPSS + CISA KEV catalog JSON. network down = reports
++unchanged + note. no made-up numbers. try it:
++
++```bash
++node examples/threat-intel.js CVE-2021-44228
++```
++
++core stays pure, no network in scoring. Forge manifest
++unchanged, still 27 tools, fields ride along on reports.
++
+ ## duplicate part
+ 
+ tokenize title/summary/component. camelCase split. package name split. stopwords dropped. chinese use `Intl.Segmenter` + character bigrams. then token Jaccard.
+@@ -156,7 +185,7 @@ but honest: set is synthetic. i authored it. regression benchmark. not held-out
+ no Atlassian account need. Node.js ≥ 20.
+ 
+ ```bash
+-npm test            # 258 unit tests. CVSS vectors, handlers, MCP smoke, dedupe eval, CLI, fuzz
++npm test            # 271 unit tests. CVSS vectors, handlers, MCP smoke, dedupe eval, CLI, fuzz
+ npm run demo        # 5 example reports, messy on purpose. score, dup check, queue, jira draft head, week-later compare, sarif import + export
+ npm run mcp:local   # stdio MCP server. point MCP client at it
+ npm run eval:dedupe # precision/recall on 40 labelled pairs
+@@ -324,7 +353,7 @@ then Jira: Ask Rovo → Create agent → Add tools → Connected apps → VulnTr
+ 
+ ask same thing: *"Score this report: exported ContactsProvider, no permission guard, high impact, functional exploit."*
+ 
+-version: `package.json` is 3.23.0 now, local build with 27 tools (latest: `sibling-patterns`) + CLI. deployed Forge version is still 3.2.1, 7-tool build, until next `forge deploy`. Forge assigns own deployment version every `forge deploy`. console may show newer number after redeploy, until package.json bump. `manifest.yml` tool surface is source of truth.
++version: `package.json` is 3.24.0 now, local build with 27 tools (latest: `sibling-patterns`) + CLI. deployed Forge version is still 3.2.1, 7-tool build, until next `forge deploy`. Forge assigns own deployment version every `forge deploy`. console may show newer number after redeploy, until package.json bump. `manifest.yml` tool surface is source of truth.
+ 
+ ## limits, say it straight
+ 
+diff --git a/README.zh-CN.md b/README.zh-CN.md
+index 9c08fbe..88d9c1e 100644
+--- a/README.zh-CN.md
++++ b/README.zh-CN.md
+@@ -126,6 +126,34 @@ BSD-2-Clause。加插值。
+ 想要 4.0？给 `export-cvss` 传 `cvssVersion: "4.0"`。
+ 或者直接给 `CVSS:4.0/…` 向量。它自己认。
+ 
++## EPSS / KEV 部分
++
++可选。报告可以带 `cveId`、`epssScore`、`epssPercentile`、
++`inKev`、`kevDueDate`、`knownRansomwareUse`。一个都不给，
++分数跟以前一字不差。
++
++EPSS 是 FIRST 给的未来 30 天被利用概率。分档加分，
++最多 +10。概率不是严重度，不让它一个人说了算。
++
++KEV 是 CISA 已知被利用清单。在册 = 已经在野被打了，
++分数保底 65（High），SLA 封顶 14 天。已知勒索软件用过：
+++10，保底 75，SLA 7 天。CISA 的 due date 比我们算的
++还早？按 CISA 的来。
++
++脏值（epss 传 "banana"、inKev 传 "maybe"）忽略 + warning，
++不崩。超范围钳制，流水里写明。
++
++抓取 helper 在 `src/lib/threat-intel.js`。真接口，不要 key：
++FIRST EPSS + CISA KEV 清单 JSON。没网 = 报告原样 + note。
++不编数字。试一下：
++
++```bash
++node examples/threat-intel.js CVE-2021-44228
++```
++
++核心还是纯函数，打分不碰网络。Forge manifest 没动，
++还是 27 个工具，字段跟着报告走。
++
+ ## 查重部分
+ 
+ token 化 title/summary/component。camelCase 切。包名切。
+@@ -167,7 +195,7 @@ en–en、zh–zh、zh–en。难负例在里面。
+ 不需要 Atlassian 账号。Node.js ≥ 20。
+ 
+ ```bash
+-npm test            # 258 个单元测试。CVSS 向量、handler、MCP 冒烟、查重 eval、CLI、模糊输入
++npm test            # 271 个单元测试。CVSS 向量、handler、MCP 冒烟、查重 eval、CLI、模糊输入
+ npm run demo        # 5 份示例报告，故意乱的。打分、查重、队列、jira 草稿头、SARIF 导入+导出
+ npm run mcp:local   # stdio MCP server。把 MCP 客户端指过来
+ npm run eval:dedupe # 40 对标注的 precision/recall
+@@ -332,7 +360,7 @@ forge install --site <your-site>.atlassian.net --product Jira -e production
+ 
+ 问同样的事：*"Score this report: exported ContactsProvider, no permission guard, high impact, functional exploit."*
+ 
+-版本：`package.json` 现在 3.23.0，本地版 27 个工具（最新 `sibling-patterns`）加 CLI。线上 Forge 还是 3.2.1 的 7 工具版，下次 `forge deploy` 才上去。
++版本：`package.json` 现在 3.24.0，本地版 27 个工具（最新 `sibling-patterns`）加 CLI。线上 Forge 还是 3.2.1 的 7 工具版，下次 `forge deploy` 才上去。
+ 跟部署的 Forge 版本走，7 工具构建。Forge 每次 `forge deploy`
+ 分配自己的部署版本号。重新部署后 console 可能显示更新的
+ 数字，直到 package.json 升。`manifest.yml` 的工具面是事实来源。
+diff --git a/examples/threat-intel.js b/examples/threat-intel.js
+new file mode 100644
+index 0000000..03376a1
+--- /dev/null
++++ b/examples/threat-intel.js
+@@ -0,0 +1,17 @@
++// node examples/threat-intel.js CVE-2021-44228
++// 抓真的 EPSS/KEV，补到一条假 report 上再打分。没网就原样打分 + note。
++import { fetchThreatIntel } from "../src/lib/threat-intel.js";
++import { scoreVuln } from "../src/lib/triage.js";
++
++const cveId = process.argv[2] || "CVE-2021-44228";
++const report = { title: `${cveId} in a bundled library`,
++  component: "com.example.LibraryService", impact: "medium",
++  exploitability: "poc", reportedAt: "2026-12-20" };
++
++console.log("before:", scoreVuln(report).score, scoreVuln(report).severity);
++const { reports, notes } = await fetchThreatIntel([{ ...report, cveId }]);
++notes.forEach(n => console.log(n));
++console.log("enriched report:", reports[0]);
++const after = scoreVuln(reports[0]);
++console.log("after:", after.score, after.severity, "slaDays", after.slaDays);
++after.reasons.forEach(r => console.log(" -", r));
+diff --git a/package-lock.json b/package-lock.json
+index 655096f..25551c9 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -1,12 +1,12 @@
+ {
+   "name": "vulntriage-mcp",
+-  "version": "3.23.0",
++  "version": "3.24.0",
+   "lockfileVersion": 3,
+   "requires": true,
+   "packages": {
+     "": {
+       "name": "vulntriage-mcp",
+-      "version": "3.23.0",
++      "version": "3.24.0",
+       "license": "MIT",
+       "dependencies": {
+         "@forge/api": "^8.6.1"
+diff --git a/package.json b/package.json
+index e535cf5..a369f7f 100644
+--- a/package.json
++++ b/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "vulntriage-mcp",
+-  "version": "3.23.0",
++  "version": "3.24.0",
+   "description": "vuln triage tools for rovo agents (forge mcp), my codegeist entry",
+   "license": "MIT",
+   "private": true,
+diff --git a/src/lib/threat-intel.js b/src/lib/threat-intel.js
+new file mode 100644
+index 0000000..871d1e4
+--- /dev/null
++++ b/src/lib/threat-intel.js
+@@ -0,0 +1,110 @@
++// EPSS + KEV 抓取/合并。核心 triage.js 不碰网络，情报从这儿喂进去。
++// 两个源都是公开的，不用 key：
++//   EPSS: FIRST 的 api.first.org，30 天被利用概率 + 百分位
++//   KEV:  CISA known exploited vulnerabilities 清单 JSON
++// 抓不到就原样返回 + note，绝不编数字。解析函数是纯的，
++// test 里拿 fixture 喂，不用联网也能测。
++
++export const EPSS_API = "https://api.first.org/data/v1/epss";
++export const KEV_CATALOG =
++  "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json";
++
++const CVE_RE = /^CVE-\d{4}-\d{4,}$/;
++export const normalizeCveId = (raw) => {
++  const id = String(raw ?? "").trim().toUpperCase();
++  return CVE_RE.test(id) ? id : null;
++};
++
++const num01 = (raw) => {
++  const n = typeof raw === "number" || typeof raw === "string" ? Number(raw) : NaN;
++  return Number.isFinite(n) && n >= 0 && n <= 1 ? n : undefined;
++};
++
++// FIRST 返回 { data: [{ cve, epss: "0.97", percentile: "0.99", date }] }
++// 数字是字符串，别直接塞进 report。
++export function parseEpssResponse(json) {
++  const out = new Map();
++  for (const row of Array.isArray(json?.data) ? json.data : []) {
++    const id = normalizeCveId(row?.cve);
++    const epssScore = num01(row?.epss);
++    if (!id || epssScore === undefined) continue;
++    const epssPercentile = num01(row?.percentile);
++    out.set(id, { epssScore,
++      ...(epssPercentile !== undefined ? { epssPercentile } : {}),
++      ...(row?.date ? { epssDate: String(row.date) } : {}) });
++  }
++  return out;
++}
++
++// CISA 返回 { vulnerabilities: [{ cveID, dueDate,
++//   knownRansomwareCampaignUse: "Known" | "Unknown", ... }] }
++export function parseKevCatalog(json) {
++  const out = new Map();
++  for (const row of Array.isArray(json?.vulnerabilities) ? json.vulnerabilities : []) {
++    const id = normalizeCveId(row?.cveID);
++    if (!id) continue;
++    out.set(id, { inKev: true,
++      ...(row?.dueDate ? { kevDueDate: String(row.dueDate) } : {}),
++      knownRansomwareUse:
++        String(row?.knownRansomwareCampaignUse || "").toLowerCase() === "known" });
++  }
++  return out;
++}
++
++// 纯合并：epss/kev 是上面两个 parse 出来的 Map。
++// kevFetched=false 时不写 inKev:false —— 没查到和查了不在册是两回事。
++// 抓到的值覆盖 report 里旧的情报字段，别的字段一概不动。
++export function mergeThreatIntel(reports, { epss = new Map(), kev = new Map(),
++    kevFetched = false } = {}) {
++  return (Array.isArray(reports) ? reports : []).map((r) => {
++    if (!r || typeof r !== "object" || Array.isArray(r)) return r;
++    const id = normalizeCveId(r.cveId);
++    if (!id) return r;
++    const out = { ...r, cveId: id };
++    const e = epss.get(id);
++    if (e) { out.epssScore = e.epssScore;
++      if (e.epssPercentile !== undefined) out.epssPercentile = e.epssPercentile; }
++    const k = kev.get(id);
++    if (k) { out.inKev = true;
++      if (k.kevDueDate) out.kevDueDate = k.kevDueDate;
++      out.knownRansomwareUse = k.knownRansomwareUse; }
++    else if (kevFetched) out.inKev = false;
++    return out;
++  });
++}
++
++async function getJson(fetchImpl, url) {
++  const res = await fetchImpl(url, { headers: { accept: "application/json" } });
++  if (!res?.ok) throw new Error(`HTTP ${res?.status ?? "?"}`);
++  return res.json();
++}
++
++// 给一批 report 补情报。两个源各抓各的，一个挂了另一个照样用，
++// 挂的那个在 notes 里说清，report 对应字段保持原样。
++export async function fetchThreatIntel(reports, { fetchImpl = fetch } = {}) {
++  const list = Array.isArray(reports) ? reports : [];
++  const ids = [...new Set(list.map(r => normalizeCveId(r?.cveId)).filter(Boolean))];
++  const notes = [];
++  if (!ids.length) {
++    notes.push("no CVE ids on reports, nothing to look up");
++    return { reports: list, notes };
++  }
++  let epss = new Map(), kev = new Map(), kevFetched = false;
++  try {
++    // EPSS 接口支持逗号拼多个 cve，一批一次问完
++    epss = parseEpssResponse(
++      await getJson(fetchImpl, `${EPSS_API}?cve=${ids.join(",")}`));
++    notes.push(`EPSS: ${epss.size}/${ids.length} CVE ids returned by FIRST`);
++  } catch (err) {
++    notes.push(`EPSS lookup failed (${err.message}), reports keep no EPSS fields`);
++  }
++  try {
++    kev = parseKevCatalog(await getJson(fetchImpl, KEV_CATALOG));
++    kevFetched = true;
++    const hit = ids.filter(id => kev.has(id)).length;
++    notes.push(`KEV: ${hit}/${ids.length} CVE ids in the CISA catalog`);
++  } catch (err) {
++    notes.push(`KEV lookup failed (${err.message}), inKev left unset`);
++  }
++  return { reports: mergeThreatIntel(list, { epss, kev, kevFetched }), notes };
++}
+diff --git a/src/lib/triage.js b/src/lib/triage.js
+index dba81ea..158962f 100644
+--- a/src/lib/triage.js
++++ b/src/lib/triage.js
+@@ -10,7 +10,7 @@ const EXPLOITABILITY = { theoretical: 0.3, poc: 0.6, functional: 0.85, weaponize
+ export const MAX_BATCH = 100;
+ // SARIF driver / MCP serverInfo 报的版本，跟 package.json 一起 bump，
+ // test 里盯着两边对齐，别只改一边。
+-export const VERSION = "3.23.0";
++export const VERSION = "3.24.0";
+ const MAX_OUT = 50; // pairs/matches 最多回 50 条，100 条全同就是 4950 对，全塞回去 agent 上下文先爆了
+ const MAX_TITLE = 255;      // Jira summary 上限就是 255
+ const MAX_SUMMARY = 5000;   // description 里 summary 段的截断
+@@ -649,9 +649,48 @@ function parseIsoDate(raw, field) {
+ }
+ const hasField = (input, f) => input[f] !== undefined && input[f] !== null && input[f] !== "";
+ 
++// ---- EPSS / KEV 威胁情报（可选）----
++// 调用方给了才算，没给输出跟以前一字不差。情报字段是外面喂的，
++// 脏数据只忽略/钳制 + warning，不抛错把整批 triage 带崩。
++// EPSS 是 FIRST 的 30 天被利用概率，KEV 是 CISA 已知被利用清单；
++// 抓取在 src/lib/threat-intel.js，核心还是纯函数不碰网络。
++function threatIntel(input, warnings) {
++  const ti = {};
++  if (hasField(input, "cveId")) {
++    const id = String(input.cveId).trim().toUpperCase();
++    if (/^CVE-\d{4}-\d{4,}$/.test(id)) ti.cveId = id;
++    else warnings.push(`cveId ignored: ${echo(input.cveId)} is not a CVE id`);
++  }
++  for (const f of ["epssScore", "epssPercentile"]) {
++    if (!hasField(input, f)) continue;
++    const raw = input[f];
++    const n = typeof raw === "number" || typeof raw === "string" ? Number(raw) : NaN;
++    if (!Number.isFinite(n)) { warnings.push(`${f} ignored: not a number`); continue; }
++    const clamped = Math.max(0, Math.min(1, n));
++    if (clamped !== n) warnings.push(`${f} clamped to ${clamped} (was ${echo(raw)}, expected 0-1)`);
++    ti[f] = clamped;
++  }
++  for (const f of ["inKev", "knownRansomwareUse"]) {
++    if (!hasField(input, f)) continue;
++    try { ti[f] = parseBool(input[f], f); }
++    catch { warnings.push(`${f} ignored: expected boolean`); }
++  }
++  if (hasField(input, "kevDueDate")) {
++    try { ti.kevDueDate = parseIsoDate(input.kevDueDate, "kevDueDate").day; }
++    catch { warnings.push(`kevDueDate ignored: not an ISO date`); }
++  }
++  return Object.keys(ti).length ? ti : null;
++}
++// EPSS 加分封顶 +10，分档写死方便对账：概率不是严重度，
++// 别让它一个人把 Low 抬成 Critical。
++function epssPoints(epss) {
++  return epss >= 0.9 ? 10 : epss >= 0.5 ? 7 : epss >= 0.1 ? 4 : epss >= 0.01 ? 2 : 0;
++}
++
+ export function scoreVuln(rawInput = {}) {
+   const input = expandFlags(rawInput);
+   const reasons = []; // 给人看的加分流水
++  const warnings = [];
+   let score = 0;
+   const impactKey = enumValue(IMPACT, input.impact, "medium", "impact");
+   const impact = IMPACT[impactKey];
+@@ -670,6 +709,13 @@ export function scoreVuln(rawInput = {}) {
+   if (persistent) { score += 5; reasons.push("persistence: +5"); }
+   const versions = parseCount(input.affectedVersions, "affectedVersions");
+   if (versions !== undefined && versions >= 3) { score += 5; reasons.push("wide version range: +5"); }
++  const ti = threatIntel(input, warnings);
++  if (ti?.epssScore !== undefined) {
++    const pts = epssPoints(ti.epssScore);
++    score += pts;
++    reasons.push(`EPSS ${ti.epssScore}${ti.epssPercentile !== undefined ? ` (percentile ${ti.epssPercentile})` : ""}: +${pts}`);
++  }
++  if (ti?.knownRansomwareUse) { score += 10; reasons.push("known ransomware use (KEV): +10"); }
+   score = Math.max(0, Math.min(100, Math.round(score)));
+   // impact 档位封顶：以前只封了 none，low 还能靠布尔拉满堆到 High、
+   // medium 堆到 Critical，跟同输入导出的 CVSS CIA（L/N/N）并排打脸。
+@@ -679,8 +725,16 @@ export function scoreVuln(rawInput = {}) {
+     reasons.push(`impact ${impactKey}: score capped at ${CAP[impactKey]} (was ${score})`);
+     score = CAP[impactKey];
+   }
++  // KEV 在册 = 已知被真利用，不再是理论分。保底 High（勒索用过
++  // 保底 75），impact 封顶也压不住它，理由写进流水。
++  if (ti?.inKev) {
++    const floor = ti.knownRansomwareUse ? 75 : 65;
++    if (score < floor) {
++      reasons.push(`CISA KEV listed: score floored at ${floor} (was ${score})`);
++      score = floor;
++    } else reasons.push("CISA KEV listed: known exploited, floor already met");
++  }
+   // 字段矛盾标注：不改分，但让看的人知道输入本身对不上
+-  const warnings = [];
+   if (privEsc && (impactKey === "none" || impactKey === "low"))
+     warnings.push(`privilegeEscalation=true but impact=${impactKey}: escalation usually implies at least medium impact`);
+   if (persistent && impactKey === "none")
+@@ -691,13 +745,30 @@ export function scoreVuln(rawInput = {}) {
+       String(input.privilegesRequired).trim().toUpperCase() === "N")
+     warnings.push("permissionGuard=true but privilegesRequired=None");
+   const sev = score >= 85 ? "Critical" : score >= 65 ? "High" : score >= 40 ? "Medium" : score >= 20 ? "Low" : "Informational";
+-  const slaDays = { Critical: 7, High: 30, Medium: 90, Low: 180, Informational: 365 }[sev];
++  let slaDays = { Critical: 7, High: 30, Medium: 90, Low: 180, Informational: 365 }[sev];
++  // KEV 的 SLA 别按普通 High 给 30 天：CISA 给联邦机构的期限
++  // 本来就短，这里封顶 14 天，勒索用过封顶 7 天。
++  if (ti?.inKev || ti?.knownRansomwareUse) {
++    const cap = ti.knownRansomwareUse ? 7 : 14;
++    if (slaDays > cap) {
++      reasons.push(`KEV SLA capped at ${cap} days (was ${slaDays})`);
++      slaDays = cap;
++    }
++  }
+   // 给了 reportedAt 就把到期日算出来，省得 triage 的人自己数日子。
+   // 只认 ISO 日期/时间，别的格式直接报错，不猜时区不猜月日顺序。
+   let sla = null;
+   if (hasField(input, "reportedAt")) {
+     const reported = parseIsoDate(input.reportedAt, "reportedAt");
+-    const due = reported.time + slaDays * 86400000;
++    let due = reported.time + slaDays * 86400000;
++    // CISA 的 dueDate 比我们算的还早，就按 CISA 的来，别自欺欺人
++    if (ti?.inKev && ti.kevDueDate) {
++      const kevDue = parseIsoDate(ti.kevDueDate, "kevDueDate").time;
++      if (kevDue < due) {
++        reasons.push(`KEV due date ${ti.kevDueDate} is earlier than SLA due date, using it`);
++        due = kevDue;
++      }
++    }
+     sla = { reportedAt: reported.day,
+       dueDate: new Date(due).toISOString().slice(0, 10) };
+     // asOf 是调用方给的"今天"。核心不读系统时钟，不然同样的输入
+@@ -744,6 +815,7 @@ export function scoreVuln(rawInput = {}) {
+   if (ui === "P" || ui === "A") for31.userInteraction = "R";
+   if (ui === "R") for40.userInteraction = "P";
+   return { score, severity: sev, slaDays, ...(sla ? { sla } : {}),
++    ...(ti ? { threatIntel: ti } : {}),
+     completeness, bountyBandUSD, reasons, warnings,
+     componentClass: classifyComponent(input).class,
+     cwe: mapCwe(input),
+diff --git a/src/mcp-local.js b/src/mcp-local.js
+index 4fc0d3b..efea1de 100644
+--- a/src/mcp-local.js
++++ b/src/mcp-local.js
+@@ -23,6 +23,16 @@ const reportProps = {
+   persistent: bool("Effect persists"),
+   reportedAt: str("ISO date reported, e.g. 2026-12-23 (score returns SLA due date)"),
+   affectedVersions: { type: "number", description: "Affected version count" },
++  // 威胁情报，全可选。值从 EPSS/KEV 查（src/lib/threat-intel.js
++  // 有抓取 helper），没给就按老样子打分。
++  cveId: str("CVE id, e.g. CVE-2021-44228"),
++  epssScore: { type: "number", minimum: 0, maximum: 1,
++    description: "FIRST EPSS 30-day exploitation probability 0-1" },
++  epssPercentile: { type: "number", minimum: 0, maximum: 1,
++    description: "EPSS percentile 0-1" },
++  inKev: bool("Listed in CISA Known Exploited Vulnerabilities catalog"),
++  kevDueDate: str("CISA KEV remediation due date, ISO e.g. 2022-05-03"),
++  knownRansomwareUse: bool("KEV known ransomware campaign use"),
+ };
+ const schema = (properties, required = []) =>
+   ({ type: "object", properties, ...(required.length ? { required } : {}) });
+diff --git a/test/round26.test.js b/test/round26.test.js
+new file mode 100644
+index 0000000..1c184b4
+--- /dev/null
++++ b/test/round26.test.js
+@@ -0,0 +1,164 @@
++// EPSS/KEV 威胁情报：可选字段、离线 fixture 解析、抓取降级。
++// fixture 形状照 FIRST/CISA 真实返回抄的，数值是编的测试值，
++// 别拿去当真情报引用。
++import { test } from "node:test";
++import assert from "node:assert/strict";
++import { scoreVuln, triageBatch } from "../src/lib/triage.js";
++import { parseEpssResponse, parseKevCatalog, mergeThreatIntel,
++  fetchThreatIntel } from "../src/lib/threat-intel.js";
++
++const BASE = { title: "bundled library RCE", component: "com.example.LibraryService",
++  impact: "medium", exploitability: "poc", reportedAt: "2026-12-20" };
++
++test("no threat-intel fields: output unchanged, no threatIntel key", () => {
++  const out = scoreVuln(BASE);
++  assert.equal(out.score, 35);
++  assert.equal(out.severity, "Low");
++  assert.equal(out.slaDays, 180);
++  assert.ok(!("threatIntel" in out));
++  assert.deepEqual(out.reasons,
++    ["impact medium: +20", "exploitability poc: +15.0"]);
++});
++
++test("KEV listed: score floored at 65, SLA capped at 14 days", () => {
++  const out = scoreVuln({ ...BASE, cveId: "CVE-2021-44228", inKev: true });
++  assert.equal(out.score, 65);
++  assert.equal(out.severity, "High");
++  assert.equal(out.slaDays, 14);
++  assert.ok(out.reasons.some(r => r.includes("floored at 65")));
++  assert.ok(out.reasons.some(r => r.includes("SLA capped at 14")));
++  assert.equal(out.threatIntel.inKev, true);
++});
++
++test("KEV + ransomware: +10, floor 75, SLA capped at 7", () => {
++  const out = scoreVuln({ ...BASE, inKev: true, knownRansomwareUse: true });
++  assert.equal(out.score, 75);
++  assert.equal(out.slaDays, 7);
++  assert.ok(out.reasons.some(r => r.includes("ransomware")));
++});
++
++test("kevDueDate earlier than SLA due date wins", () => {
++  const out = scoreVuln({ ...BASE, inKev: true, kevDueDate: "2026-12-25" });
++  assert.equal(out.sla.dueDate, "2026-12-25");
++  const later = scoreVuln({ ...BASE, inKev: true, kevDueDate: "2027-06-01" });
++  assert.equal(later.sla.dueDate, "2027-01-03"); // reportedAt + 14d
++});
++
++test("EPSS boost is tiered and bounded at +10", () => {
++  const at = (epssScore) => scoreVuln({ ...BASE, epssScore }).score;
++  assert.equal(at(0), 35);
++  assert.equal(at(0.005), 35);
++  assert.equal(at(0.01), 37);
++  assert.equal(at(0.1), 39);
++  assert.equal(at(0.5), 42);
++  assert.equal(at(0.9), 45);
++  assert.equal(at(1), 45);
++  const out = scoreVuln({ ...BASE, epssScore: 0.95, epssPercentile: 0.99 });
++  assert.ok(out.reasons.some(r => r === "EPSS 0.95 (percentile 0.99): +10"));
++});
++
++test("invalid threat-intel values ignored/clamped, never crash", () => {
++  const out = scoreVuln({ ...BASE, cveId: "not-a-cve", epssScore: "banana",
++    epssPercentile: [0.5], inKev: "maybe", kevDueDate: "soon",
++    knownRansomwareUse: {} });
++  assert.equal(out.score, 35);
++  assert.ok(!("threatIntel" in out));
++  assert.equal(out.warnings.filter(w => w.includes("ignored")).length, 6);
++  const clamped = scoreVuln({ ...BASE, epssScore: 1.7 });
++  assert.equal(clamped.threatIntel.epssScore, 1);
++  assert.ok(clamped.warnings.some(w => w.includes("clamped")));
++  assert.equal(scoreVuln({ ...BASE, epssScore: -2 }).threatIntel.epssScore, 0);
++  // 字符串数字和 "true" 这种 agent 常见传法照认
++  const strung = scoreVuln({ ...BASE, epssScore: "0.95", inKev: "true" });
++  assert.equal(strung.score, 65);
++});
++
++test("batch path picks up threat intel per report", () => {
++  const out = triageBatch({ reports: [BASE, { ...BASE, inKev: true }] });
++  const scores = out.queue.map(q => q.score).sort((a, b) => a - b);
++  assert.deepEqual(scores, [35, 65]);
++});
++
++const EPSS_FIXTURE = { status: "OK", total: 2, data: [
++  { cve: "CVE-2021-44228", epss: "0.99999", percentile: "1.00000",
++    date: "2026-12-25" },
++  { cve: "CVE-2020-0001", epss: "0.00042", percentile: "0.12345",
++    date: "2026-12-25" },
++  { cve: "garbage", epss: "0.5", percentile: "0.5" },
++  { cve: "CVE-2019-9999", epss: "not-a-number", percentile: "0.5" },
++] };
++const KEV_FIXTURE = { title: "CISA Catalog", vulnerabilities: [
++  { cveID: "CVE-2021-44228", dueDate: "2021-12-24",
++    knownRansomwareCampaignUse: "Known" },
++  { cveID: "CVE-2020-0002", dueDate: "2022-05-03",
++    knownRansomwareCampaignUse: "Unknown" },
++  { cveID: "nope", dueDate: "2022-01-01" },
++] };
++
++test("offline fixture parsing: EPSS strings become numbers, junk dropped", () => {
++  const epss = parseEpssResponse(EPSS_FIXTURE);
++  assert.equal(epss.size, 2);
++  assert.deepEqual(epss.get("CVE-2021-44228"),
++    { epssScore: 0.99999, epssPercentile: 1, epssDate: "2026-12-25" });
++  assert.equal(parseEpssResponse(null).size, 0);
++  assert.equal(parseEpssResponse({}).size, 0);
++});
++
++test("offline fixture parsing: KEV catalog", () => {
++  const kev = parseKevCatalog(KEV_FIXTURE);
++  assert.equal(kev.size, 2);
++  assert.deepEqual(kev.get("CVE-2021-44228"),
++    { inKev: true, kevDueDate: "2021-12-24", knownRansomwareUse: true });
++  assert.equal(kev.get("CVE-2020-0002").knownRansomwareUse, false);
++  assert.equal(parseKevCatalog(undefined).size, 0);
++});
++
++test("merge: fills fields, inKev false only when catalog was fetched", () => {
++  const epss = parseEpssResponse(EPSS_FIXTURE);
++  const kev = parseKevCatalog(KEV_FIXTURE);
++  const [hit, miss, noCve] = mergeThreatIntel([
++    { title: "a", cveId: "cve-2021-44228" },
++    { title: "b", cveId: "CVE-2020-0001" },
++    { title: "c" },
++  ], { epss, kev, kevFetched: true });
++  assert.equal(hit.cveId, "CVE-2021-44228");
++  assert.equal(hit.epssScore, 0.99999);
++  assert.equal(hit.inKev, true);
++  assert.equal(hit.knownRansomwareUse, true);
++  assert.equal(miss.inKev, false);
++  assert.equal(miss.epssScore, 0.00042);
++  assert.deepEqual(noCve, { title: "c" });
++  const [unfetched] = mergeThreatIntel(
++    [{ title: "b", cveId: "CVE-2020-0001" }], { epss, kev });
++  assert.ok(!("inKev" in unfetched));
++});
++
++test("fetch: both sources down -> reports unchanged + notes, no fake data", async () => {
++  const down = async () => { throw new Error("network unreachable"); };
++  const reports = [{ title: "a", cveId: "CVE-2021-44228" }];
++  const out = await fetchThreatIntel(reports, { fetchImpl: down });
++  assert.deepEqual(out.reports, reports);
++  assert.equal(out.notes.length, 2);
++  assert.ok(out.notes.every(n => n.includes("failed")));
++});
++
++test("fetch: one source down, the other still lands", async () => {
++  const fetchImpl = async (url) => {
++    if (url.includes("first.org"))
++      return { ok: true, json: async () => EPSS_FIXTURE };
++    return { ok: false, status: 503, json: async () => ({}) };
++  };
++  const out = await fetchThreatIntel(
++    [{ title: "a", cveId: "CVE-2021-44228" }], { fetchImpl });
++  assert.equal(out.reports[0].epssScore, 0.99999);
++  assert.ok(!("inKev" in out.reports[0]));
++  assert.ok(out.notes.some(n => n.includes("KEV lookup failed (HTTP 503)")));
++});
++
++test("fetch: no CVE ids, no network touched", async () => {
++  let called = false;
++  const out = await fetchThreatIntel([{ title: "a" }],
++    { fetchImpl: async () => { called = true; } });
++  assert.equal(called, false);
++  assert.ok(out.notes[0].includes("no CVE ids"));
++});
+-- 
+2.43.0
+
