@@ -1,0 +1,20 @@
+name: apply-patch
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Apply patch and push to main
+        run: |
+          git config user.name "nocoe-ohayo"
+          git config user.email "nocoe-ohayo@users.noreply.github.com"
+          git am 0001-bulk-filing-gets-a-dry-run-first.-3.25.0.patch
+          git rm -q 0001-bulk-filing-gets-a-dry-run-first.-3.25.0.patch
+          git commit --amend --no-edit
+          git push origin HEAD:main
